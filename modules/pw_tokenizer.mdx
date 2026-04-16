@@ -1,0 +1,156 @@
+---
+title: "pw_tokenizer: compact binary string encoding"
+description: "Replace printf-style strings with 4-byte tokens at compile time. Reduces binary size up to 18% and log bandwidth by over 50%, with detokenization on the host."
+---
+
+`pw_tokenizer` enables extensive logging with substantially less memory usage by replacing printf-style strings with binary tokens during compilation. It is designed to integrate easily into existing logging systems. Although the most common application is binary logging, the tokenizer is general purpose and can tokenize any strings, with or without printf-style arguments.
+
+## Before and after tokenization
+
+The example below shows the savings from tokenizing a single log statement with a `%d` argument. The string `"Battery Voltage: %d mV"` (22 bytes) is replaced with a 4-byte token. The encoded value on the wire is 6 bytes (token + varint-encoded argument) instead of 43 bytes.
+
+| | Storage on device | Bytes sent over the wire |
+|---|---|---|
+| Without tokenization | 41 bytes (`"Battery Voltage: %d mV"` + value string) | 43 bytes |
+| With tokenization | 4 bytes (token) | 6 bytes (token + varint) |
+
+Real-world deployments have seen:
+
+- Over **50% reduction** in encoded log contents
+- Firmware image size reduction of up to **18%**
+- Removal of CPU-heavy `snprintf` calls
+
+## Tokenizing strings in C++
+
+Include `pw_tokenizer/tokenize.h` and use one of the `PW_TOKENIZE_*` macros.
+
+```cpp
+#include "pw_tokenizer/tokenize.h"
+
+// Assign to a constexpr variable (cannot be used inside an expression).
+constexpr uint32_t kGlobalToken = PW_TOKENIZE_STRING("Wowee Zowee!");
+
+void Function() {
+  constexpr uint32_t local_token = PW_TOKENIZE_STRING("Wowee Zowee?");
+}
+```
+
+To tokenize inside an expression (requires C++, cannot be `constexpr`):
+
+```cpp
+void GoodExample() {
+  ProcessToken(PW_TOKENIZE_STRING_EXPR("This will compile!"));
+}
+```
+
+To tokenize a message with printf-style arguments into a buffer:
+
+```cpp
+#include "pw_tokenizer/tokenize.h"
+
+uint8_t buffer[32];
+size_t size = sizeof(buffer);
+PW_TOKENIZE_TO_BUFFER(buffer, &size, "Battery Voltage: %d mV", voltage);
+// buffer now contains: [token_byte0, token_byte1, token_byte2, token_byte3,
+//                        varint(voltage)]
+```
+
+## Tokenizing function names
+
+In GCC and Clang, `__func__` and `__PRETTY_FUNCTION__` are `static constexpr char[]` in C++, so they can be tokenized directly:
+
+```cpp
+constexpr uint32_t function = PW_TOKENIZE_STRING(__func__);
+constexpr uint32_t pretty_function = PW_TOKENIZE_STRING(__PRETTY_FUNCTION__);
+```
+
+## Token encoding
+
+Tokens are 32-bit hashes calculated at compile time using a modified x65599 (SDBM) hash. Arguments are encoded after the token:
+
+- **Integers** — ZigZag + varint encoded (1–10 bytes). Smaller values take fewer bytes.
+- **Floating point** — Single-precision IEEE 754 (4 bytes).
+- **Strings** — Length byte (top bit = truncation flag, 7 bits = length ≤ 127) followed by string bytes.
+
+## Integration with pw_log
+
+The easiest way to tokenize logs is through `pw_log_tokenized`, which hooks the `pw_log` facade and handles tokenization transparently. See [pw_log](/modules/pw_log) for backend selection.
+
+```cpp
+// Set the module name, then include pw_log.
+#define PW_LOG_MODULE_NAME "BLE"
+#include "pw_log/log.h"
+
+// These calls are tokenized automatically when using pw_log_tokenized.
+PW_LOG_INFO("Connection established, interval_ms=%d", interval_ms);
+PW_LOG_ERROR("Pairing failed: status=%d", status);
+```
+
+## Token databases
+
+A token database maps 32-bit tokens back to their original strings and argument format specifiers. Without a database, binary logs cannot be decoded.
+
+<AccordionGroup>
+  <Accordion title="Database formats">
+    Token databases can be stored as CSV files or as directory-based databases (one file per token domain). The directory format avoids merge conflicts when multiple developers add new log strings simultaneously.
+  </Accordion>
+  <Accordion title="Building a database from an ELF">
+    After building your firmware, run the `database.py` tool to extract tokens:
+
+    ```bash
+    python -m pw_tokenizer.database create \
+        --database my_tokens.csv \
+        path/to/firmware.elf
+    ```
+
+    To filter to a specific domain:
+
+    ```bash
+    python -m pw_tokenizer.database create \
+        --database my_tokens.csv \
+        "path/to/firmware.elf#logs"
+    ```
+  </Accordion>
+  <Accordion title="Keeping the database up to date">
+    Store the CSV in your source repository. Automate regeneration in the build and enforce it in presubmit checks so tokens are always present when decoding live device output.
+  </Accordion>
+</AccordionGroup>
+
+## Detokenization on the host
+
+Use the Python `pw_tokenizer` module to decode tokenized messages:
+
+```python
+import pw_tokenizer
+
+detokenizer = pw_tokenizer.Detokenizer("path/to/my_tokens.csv")
+
+# Decode a binary-encoded tokenized message.
+result = detokenizer.detokenize(b'\x44\xa2\xc9\xda\xaa\x3e')
+print(result)  # Battery Voltage: 3989 mV
+```
+
+The CLI encoding tool can be used to verify token values manually:
+
+```bash
+python -m pw_tokenizer.encode "There's... %d many of %s!" 2 them
+#       Token: 0xb6ef8b2d
+#     Encoded: 2d 8b ef b6 04 04 74 68 65 6d  [10 bytes]
+# Base64: $LYvvtgQEdGhlbQ==
+```
+
+## Token domains
+
+Tokens from different subsystems can be separated into named domains to avoid collisions and allow independent databases:
+
+```cpp
+// Default domain ("").
+PW_TOKENIZE_STRING("Hello, world!");
+
+// Named domain.
+PW_TOKENIZE_STRING_DOMAIN("my_custom_domain", "Hello, world!");
+```
+
+<Tip>
+  Use the directory database format when your project has many contributors. It eliminates merge conflicts that occur with a single CSV file.
+</Tip>

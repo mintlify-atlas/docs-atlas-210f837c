@@ -1,0 +1,257 @@
+---
+title: "Get started with Pigweed using Bazel"
+description: "Set up a new Pigweed project with Bazel by cloning the Sense reference project, running a build, and adding Pigweed as a module dependency."
+---
+
+Bazel is Pigweed's recommended build system for all new projects. It provides strong hermeticity guarantees, simplifies cross-compilation toolchain setup, and reduces new-developer onboarding to two steps: clone the repository and run `bazelisk build //...`. This guide walks you through installing Bazelisk, building the Sense reference project, and adding Pigweed as a dependency in your own project.
+
+## Prerequisites
+
+Before you begin, make sure your workstation is set up. Complete Pigweed's first-time setup for your operating system:
+
+<Tabs>
+  <Tab title="Linux">
+    ```bash
+    sudo apt install git build-essential
+    sudo curl -LJo /etc/udev/rules.d/60-openocd.rules \
+      https://raw.githubusercontent.com/openocd-org/openocd/master/contrib/60-openocd.rules
+    ```
+    <Tip>If you're on a non-Debian/Ubuntu distribution, install the equivalent packages for your distro (`dnf groupinstall "Development Tools"` on Fedora, `pacman -S git base-devel` on Arch).</Tip>
+  </Tab>
+  <Tab title="macOS">
+    ```bash
+    xcode-select --install
+    sudo spctl --master-disable
+    ```
+    Pigweed relies on unsigned binaries that Gatekeeper would otherwise block. The `--master-disable` flag turns off Gatekeeper globally for tools not originating from the App Store.
+  </Tab>
+  <Tab title="Windows">
+    ```bat
+    curl https://pigweed.googlesource.com/pigweed/examples/+/main/tools/setup_windows_prerequisites.bat?format=TEXT > setup_pigweed_prerequisites.b64 && certutil -decode -f setup_pigweed_prerequisites.b64 setup_pigweed_prerequisites.bat && del setup_pigweed_prerequisites.b64
+    setup_pigweed_prerequisites.bat
+    ```
+    This script requires administrator privileges.
+    <Warning>Due to long file path issues on Windows, Pigweed strongly recommends cloning projects to a short path such as `C:\projects`.</Warning>
+  </Tab>
+</Tabs>
+
+## Install Bazelisk
+
+Always use Bazelisk (`bazelisk`) rather than invoking `bazel` directly. Bazelisk automatically downloads and runs the correct version of Bazel as specified in your project's `.bazelversion` file.
+
+<Tabs>
+  <Tab title="Linux">
+    Install from source using Go:
+
+    ```bash
+    go install github.com/bazelbuild/bazelisk@latest
+    export PATH=$PATH:$(go env GOPATH)/bin
+    ```
+
+    Or download the latest binary from the [Bazelisk releases page](https://github.com/bazelbuild/bazelisk/releases) and add it to your `PATH`.
+  </Tab>
+  <Tab title="macOS">
+    ```bash
+    brew install bazelisk
+    ```
+
+    Alternatively, using MacPorts:
+
+    ```bash
+    sudo port install bazelisk
+    ```
+  </Tab>
+  <Tab title="Windows">
+    ```bat
+    winget install --id=Bazel.Bazelisk -e
+    ```
+
+    Alternatively, using Chocolatey:
+
+    ```bat
+    choco install bazelisk
+    ```
+  </Tab>
+</Tabs>
+
+## Build the Sense reference project
+
+Sense is Pigweed's official reference project and the recommended starting point for new Pigweed-based projects. It demonstrates a complete integration including hermetic builds, RPC over USB, host-side and on-device unit tests, and VS Code code intelligence.
+
+<Steps>
+  <Step title="Clone the Sense repository">
+    ```bash
+    git clone https://pigweed.googlesource.com/pigweed/showcase/sense
+    cd sense
+    ```
+  </Step>
+  <Step title="Build all targets">
+    ```bash
+    bazelisk build //...
+    ```
+
+    Bazelisk downloads the correct Bazel version, Pigweed fetches all required toolchains and dependencies, and your entire project builds in a hermetic environment. Subsequent builds are fast thanks to Bazel's incremental build cache.
+  </Step>
+  <Step title="Run the tests">
+    ```bash
+    bazelisk test //...
+    ```
+  </Step>
+</Steps>
+
+<Note>
+The first build downloads toolchains and dependencies, which takes several minutes. Subsequent builds are significantly faster.
+</Note>
+
+## Add Pigweed to an existing Bazel project
+
+If you have an existing Bazel project and want to add Pigweed as a dependency, follow these steps.
+
+<Warning>
+Pigweed only supports [bzlmod](https://bazel.build/external/overview#bzlmod)-based projects. The legacy `WORKSPACE` system is no longer supported.
+</Warning>
+
+<Steps>
+  <Step title="Add Pigweed as a bazel_dep">
+    In your `MODULE.bazel`, add Pigweed using a `git_override`. You can find the latest tip-of-tree commit in the **History** tab in [CodeSearch](https://cs.opensource.google/pigweed/pigweed).
+
+    ```python MODULE.bazel
+    bazel_dep(name = "pigweed")
+
+    git_override(
+        module_name = "pigweed",
+        commit = "c00e9e430addee0c8add16c32eb6d8ab94189b9e",
+        remote = "https://pigweed.googlesource.com/pigweed/pigweed.git",
+    )
+    ```
+
+    Pigweed is not yet published to the Bazel Central Registry. Replace the `commit` value with the commit hash you want to pin to.
+  </Step>
+  <Step title="Alternative: add Pigweed as a Git submodule">
+    If you manage dependencies as submodules, add Pigweed as a submodule and reference it with a `local_path_override`:
+
+    ```bash
+    git submodule add https://pigweed.googlesource.com/pigweed/pigweed third_party/pigweed
+    ```
+
+    Then in `MODULE.bazel`:
+
+    ```python MODULE.bazel
+    local_path_override(
+        module_name = "pigweed",
+        path = "third_party/pigweed",
+    )
+    ```
+
+    Add `third_party/pigweed` to your `.bazelignore` file so Bazel treats it as a third-party module, not part of your source tree.
+  </Step>
+  <Step title="Set required Bazel flags">
+    Pigweed projects must set certain flags in their `.bazelrc`. These flags pre-adopt future Bazel features, improve cache performance, and work around known issues.
+
+    Create or update `.bazelrc` at the root of your repository:
+
+    ```ini .bazelrc
+    # Don't automatically create __init__.py files.
+    common --incompatible_default_to_explicit_init_py
+
+    # Do not attempt to configure an autodetected (local) toolchain.
+    common --repo_env=BAZEL_DO_NOT_DETECT_CPP_TOOLCHAIN=1
+
+    # Don't propagate flags or defines to the exec config.
+    common --experimental_exclude_defines_from_exec_config
+    common --experimental_exclude_starlark_flags_from_exec_config
+
+    # Enforces consistent action environment variables.
+    build --incompatible_strict_action_env
+
+    # Needed by rules_python 1.0.0 with Bazel 8.0.0.
+    common --legacy_external_runfiles=True
+
+    # Ensures --run_under is treated as an exec platform binary.
+    common --incompatible_bazel_test_exec_run_under=True
+
+    # Names platform-specific output directories after their platform.
+    common --experimental_platform_in_output_dir=True
+
+    # Enable prebuilt protobuf toolchains.
+    build --incompatible_enable_proto_toolchain_resolution
+    build --@com_google_protobuf//bazel/toolchains:prefer_prebuilt_protoc
+    build --extra_toolchains=@pigweed//pw_build:pw_python_proto_toolchain_toolchain
+    ```
+
+    The following additional flags are highly recommended. Add them to the same `.bazelrc`:
+
+    ```ini .bazelrc
+    # Print all arguments for failing commands.
+    common --verbose_failures
+
+    # Suppress spammy DEBUG: messages from third-party dependencies.
+    build --ui_event_filters=-debug
+
+    # Print logs for failed tests only.
+    test --test_output=errors
+
+    # Do not strip debug symbols by default.
+    common --strip=never
+
+    # Silence warnings in external code.
+    common --per_file_copt=external/.*,.*\.pb\.cc@-w
+    common --host_per_file_copt=external/.*,.*\.pb\.cc@-w
+    ```
+  </Step>
+  <Step title="Use a Pigweed module in your BUILD.bazel">
+    Once Pigweed is added as a dependency, you can reference its modules from your `BUILD.bazel` files. For example, to use `pw::Vector` from `pw_containers`:
+
+    ```python BUILD.bazel
+    cc_library(
+        name = "my_library",
+        srcs = ["my_library.cc"],
+        hdrs = ["my_library.h"],
+        deps = [
+            "@pigweed//pw_containers:vector",
+        ],
+    )
+
+    cc_binary(
+        name = "my_binary",
+        srcs = ["my_binary.cc"],
+        deps = [
+            ":my_library",
+            "@pigweed//pw_build:default_link_extra_lib",
+        ],
+    )
+    ```
+
+    The `default_link_extra_lib` dependency is required for all final binary targets. See the Pigweed documentation on `pw_build` for details on why this is necessary.
+  </Step>
+  <Step title="Configure backends for facades">
+    Many Pigweed modules use the facade/backend pattern. For host builds, default backends are already configured. For embedded targets, you must select appropriate backends.
+
+    Pass backend selections as label flags when invoking Bazel:
+
+    ```bash
+    bazelisk build \
+        --@pigweed//targets/pw_sys_io_backend=@pigweed//pw_sys_io_baremetal_stm32f429 \
+        //path/to/your:target
+    ```
+
+    You can also define your own backends for platforms where upstream Pigweed does not yet provide an implementation.
+  </Step>
+</Steps>
+
+## Next steps
+
+<CardGroup cols={2}>
+  <Card title="Introduction to Pigweed" icon="book-open" href="/introduction">
+    Learn about Pigweed's architecture, modules, and the facade/backend pattern.
+  </Card>
+  <Card title="Key modules" icon="cubes" href="/modules/pw_rpc">
+    Explore `pw_rpc`, `pw_log`, `pw_tokenizer`, and other foundational modules.
+  </Card>
+  <Card title="CMake integration" icon="hammer" href="/quickstart/cmake">
+    Add Pigweed to an existing CMake project instead.
+  </Card>
+  <Card title="Zephyr integration" icon="microchip" href="/quickstart/zephyr">
+    Use Pigweed modules in a Zephyr RTOS project.
+  </Card>
+</CardGroup>

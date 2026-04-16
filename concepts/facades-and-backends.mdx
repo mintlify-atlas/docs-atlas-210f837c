@@ -1,0 +1,194 @@
+---
+title: "Facades and backends in Pigweed"
+description: "How Pigweed's facade/backend pattern decouples hardware-agnostic APIs from platform-specific implementations for portability and zero-overhead abstraction."
+---
+
+Pigweed uses a pattern called **facades and backends** to separate hardware-agnostic APIs from their platform-specific implementations. This is one of the most important architectural concepts in Pigweed—understanding it will help you integrate modules correctly, write portable firmware, and swap implementations at compile time without any runtime cost.
+
+## What are facades and backends?
+
+In Pigweed's context:
+
+- A **facade** is an API contract that must be satisfied at compile time. It is a swappable dependency that changes the implementation of an API without changing how the API is called.
+- A **backend** is a concrete implementation of a facade's contract.
+
+The facade and backend usually live in different modules. One module exposes the facade contract; another module is the backend that implements it. Pigweed follows the naming convention `{facade_name}_{backend_name}`, for example `pw_log_string` is a backend for the `pw_log` facade.
+
+<Note>
+Facades, by design, don't need to be configured until they are actually used. This makes it significantly easier to bring up features piece by piece.
+</Note>
+
+## Why Pigweed uses facades
+
+Pigweed's facades build on the idea of link-time substitution, extending it to cover program elements defined in header files—not just source files.
+
+There are two primary motivations:
+
+- **Portability.** `pw_sync`, for example, needs platform-specific mutex and semaphore implementations to work correctly on FreeRTOS, ThreadX, or bare metal. The facade lets you write code against a single API regardless of the underlying RTOS.
+- **Customized behavior.** `pw_log` is fully portable, but what makes it powerful is the ability to tune it to your needs—tokenized logging, string-based logging, or a no-op sink.
+
+Resolving facades at compile time (rather than runtime) means:
+
+- Zero overhead—no virtual dispatch, no indirection.
+- Call-site control from backends via macros and inlined functions.
+- Static allocation of backend-provided types.
+
+## Concrete example: pw_log
+
+`pw_log` is one of the clearest illustrations of the facade/backend pattern.
+
+**The facade** is `pw_log`. It declares the logging macros all code uses:
+
+```c pw_log/public/pw_log/log.h
+// The facade includes the backend header. The backend provides
+// PW_HANDLE_LOG, which is the actual implementation.
+#include "pw_log_backend/log_backend.h"
+
+// The facade defines the user-facing macros in terms of PW_HANDLE_LOG.
+#define PW_LOG(level, verbosity, module, flags, ...)       \
+  do {                                                     \
+    if (PW_LOG_ENABLE_IF(level, verbosity, module, flags)) \
+      PW_HANDLE_LOG(level, module, flags, __VA_ARGS__);    \
+  } while (0)
+
+#define PW_LOG_INFO(...) \
+  PW_LOG(PW_LOG_LEVEL_INFO, PW_LOG_LEVEL, PW_LOG_MODULE_NAME, PW_LOG_FLAGS, __VA_ARGS__)
+```
+
+**A backend** is `pw_log_string`. It fulfills the facade contract by providing `pw_log_backend/log_backend.h` via a header override:
+
+```c pw_log_string/public_overrides/pw_log_backend/log_backend.h
+#include "pw_log_string/handler.h"
+
+// This backend routes all log calls to pw_log_string_HandleMessage.
+#define PW_HANDLE_LOG PW_LOG_STRING_HANDLE_MESSAGE
+```
+
+Your application code only ever calls `PW_LOG_INFO(...)`. The build system decides which backend header is resolved when compiling.
+
+### Available pw_log backends
+
+| Backend | Description |
+|---------|-------------|
+| `pw_log_string` | Routes logs through a C string handler function. Good general-purpose backend. |
+| `pw_log_tokenized` | Converts log messages to compact tokens. Dramatically reduces binary size and bandwidth. |
+| `pw_log_null` | Discards all log messages. Useful for targets with no logging output. |
+| `pw_log_basic` | Writes formatted strings directly to `pw_sys_io`. Minimal dependencies. |
+
+## Concrete example: pw_sync
+
+`pw_sync` provides synchronization primitives—`Mutex`, `BinarySemaphore`, `CountingSemaphore`—that require platform-specific implementations.
+
+**The facade** (`pw_sync`) exposes a C++ class whose native handle type is provided by the backend:
+
+```cpp pw_sync/public/pw_sync/mutex.h
+#include "pw_sync_backend/mutex_native.h"
+
+namespace pw::sync {
+
+class PW_LOCKABLE("pw::sync::Mutex") Mutex {
+ public:
+  using native_handle_type = backend::NativeMutexHandle;
+
+  Mutex();
+  ~Mutex();
+  Mutex(const Mutex&) = delete;
+
+  void lock() PW_EXCLUSIVE_LOCK_FUNCTION();
+  bool try_lock() PW_EXCLUSIVE_TRYLOCK_FUNCTION(true);
+  void unlock() PW_UNLOCK_FUNCTION();
+
+  native_handle_type& native_handle();
+
+ private:
+  backend::NativeMutex native_type_;
+};
+
+}  // namespace pw::sync
+```
+
+The `backend::NativeMutexHandle` and `backend::NativeMutex` types come from the backend's header, which is resolved at compile time. Available backends include FreeRTOS, ThreadX, embOS, and a stdlib-based host backend for testing.
+
+## How to select a backend
+
+<Tabs>
+  <Tab title="Bazel">
+    In Bazel, backends are selected using `label_flag` build settings. You set them on the command line or in a `.bazelrc` file.
+
+    ```bash
+    # Set pw_log backend to pw_log_string on the command line
+    bazelisk build //... \
+      --@pigweed//pw_log:backend=@pigweed//pw_log_string
+    ```
+
+    For multi-platform projects, group backend flags into named configs in your `.bazelrc`:
+
+    ```sh .bazelrc
+    # Cortex-M4 configuration
+    build:m4 --@pigweed//pw_log:backend=@pigweed//pw_log_string
+    build:m4 --@pigweed//pw_log_string:handler_backend=@pigweed//pw_system:log_backend
+    build:m4 --@pigweed//pw_sync:mutex_backend=@pigweed//pw_sync_freertos:mutex
+
+    # Host configuration (for unit testing)
+    build:host --@pigweed//pw_log:backend=@pigweed//pw_log_basic
+    build:host --@pigweed//pw_sync:mutex_backend=@pigweed//pw_sync_stl:mutex
+    ```
+
+    Then build with:
+
+    ```bash
+    bazelisk build --config=m4 //...
+    ```
+  </Tab>
+  <Tab title="GN">
+    In GN, backends are selected by setting variables, typically in your project's `.gn` file or `args.gn`:
+
+    ```python .gn
+    # Set the pw_log backend
+    pw_log_BACKEND = "//pw_log_string"
+
+    # Set the pw_sync mutex backend
+    pw_sync_MUTEX_BACKEND = "//pw_sync_freertos:mutex"
+    ```
+
+    The facade library automatically picks up the configured backend through GN's build argument system.
+  </Tab>
+  <Tab title="CMake">
+    In CMake, backends are set as CMake variables before including Pigweed:
+
+    ```cmake CMakeLists.txt
+    set(pw_log_BACKEND pw_log_basic CACHE STRING "" FORCE)
+    set(pw_sync_MUTEX_BACKEND pw_sync_freertos.mutex CACHE STRING "" FORCE)
+
+    add_subdirectory(third_party/pigweed)
+    ```
+  </Tab>
+</Tabs>
+
+## Frequently asked questions
+
+<AccordionGroup>
+  <Accordion title="Can a module have multiple facades?">
+    Yes. The module-to-facade relationship is one-to-many. A module can expose zero, one, or many facades. There can also be (and usually are) multiple backend modules implementing the same facade.
+  </Accordion>
+  <Accordion title="Is the facade the same as the module's API?">
+    No. The API is the interface downstream projects interact with—there is always a one-to-one relationship between a module and its API. The facade is the build system "glue" that binds a backend to that API. Think of them as different concepts.
+  </Accordion>
+  <Accordion title="Are Pigweed facades the same as the GoF facade pattern?">
+    There are loose similarities, but they are different things. The Gang of Four facade compresses a complex API behind a smaller one. Pigweed facades are primarily a build system mechanism for compile-time dependency injection. The motivation—hiding hardware details from call sites—overlaps, but the mechanism is different.
+  </Accordion>
+  <Accordion title="When should I write my own facade?">
+    Write a facade when you need a global function or macro, and you absolutely must avoid the overhead of virtual functions. If you can afford runtime dependency injection, use that instead. Only reach for a facade when the API contract requires the backend to provide a header (which link-time substitution alone cannot do).
+  </Accordion>
+</AccordionGroup>
+
+## Related topics
+
+<CardGroup cols={2}>
+  <Card title="Build system support" icon="hammer" href="/concepts/build-systems">
+    Learn how Bazel, GN, and CMake each handle backend configuration.
+  </Card>
+  <Card title="Platform overview" icon="book-open" href="/concepts/overview">
+    See where facades fit in Pigweed's overall architecture.
+  </Card>
+</CardGroup>

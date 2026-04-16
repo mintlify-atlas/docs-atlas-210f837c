@@ -1,0 +1,108 @@
+---
+title: "Introduction to Pigweed"
+description: "Pigweed is a modular embedded development platform with 150+ C++ libraries, a hermetic Bazel build environment, and host simulation tools for large teams."
+---
+
+Pigweed is an open source collection of embedded-targeted libraries—called modules—along with a hermetic build environment and host-side simulation tools. It is built by Google and battle-tested in millions of consumer devices, from Pixel phones and Nest thermostats to SpinLaunch satellites and Zipline autonomous aerial drones. Pigweed is designed for large embedded development teams that need to move fast without sacrificing code quality, reliability, or long-term project sustainability.
+
+## What Pigweed provides
+
+Pigweed is organized around three core capabilities that work together to accelerate embedded product development.
+
+<CardGroup cols={3}>
+  <Card title="150+ C++ modules" icon="layer-group">
+    Hardware-agnostic libraries for logging, RPC, storage, Bluetooth, synchronization, string handling, and more—all optimized for resource-constrained 32-bit microcontrollers.
+  </Card>
+  <Card title="Hermetic build environment" icon="shield-halved">
+    A Bazel-based development environment that eliminates the "works on my machine" problem, simplifies cross-compilation toolchain setup, and reduces new-developer onboarding to two steps: clone and build.
+  </Card>
+  <Card title="Host-side simulation" icon="desktop">
+    Develop and test most core firmware logic on your development host before hardware is available, using Pigweed's simulation and unit testing infrastructure.
+  </Card>
+</CardGroup>
+
+## Who Pigweed is for
+
+Pigweed's mission is to help large embedded development teams create world-class products by increasing team velocity, project sustainability, and product robustness. While hobbyist projects are welcome to adopt Pigweed, many hobbyists find it more complex than their needs require. Large teams, on the other hand, understand that this complexity reflects what it takes to ship at scale.
+
+<Note>
+Pigweed is modular: you can adopt only the parts that you need. A single module like `pw_log` or `pw_status` can be integrated into an existing project without bringing in the entire platform.
+</Note>
+
+## The facade and backend pattern
+
+Most Pigweed modules use a **facade/backend pattern** to achieve hardware abstraction without virtual dispatch overhead. A facade defines a hardware-agnostic C++ interface. A backend provides a concrete implementation for a specific platform or operating system.
+
+For example, `pw_log` defines a portable logging API. You select a backend—such as `pw_log_basic` for simple UART output, `pw_log_tokenized` for compressed on-device logs, or `pw_log_zephyr` for Zephyr-based projects—by configuring your build system. This lets your application code remain portable while the backend handles platform specifics.
+
+Backends can be swapped out without changing a line of application code, which makes it straightforward to port firmware across hardware revisions or operating environments.
+
+## Build system support
+
+Pigweed officially recommends **Bazel** for all new projects because of its strong hermeticity guarantees and its thriving developer ecosystem for embedded development. Partial support is available for CMake and Zephyr. GN is supported but its support is expected to decline over time.
+
+| Build system | Support level |
+|---|---|
+| Bazel | Full — recommended for all new projects |
+| CMake | Partial — integration into existing projects |
+| Zephyr | Partial — ongoing effort for seamless integration |
+| GN | Partial — extensive legacy support, declining |
+| Make, Buck2, Meson, PlatformIO | Not supported |
+
+## Key modules
+
+The following modules are a good starting point for exploring what Pigweed offers.
+
+<CardGroup cols={2}>
+  <Card title="pw_rpc" icon="arrows-left-right" href="/modules/pw_rpc">
+    A Protobuf-based RPC framework for communicating with embedded devices over serial, USB, or other transports.
+  </Card>
+  <Card title="pw_log" icon="terminal" href="/modules/pw_log">
+    A portable logging API with backends ranging from basic UART output to efficient tokenized logging.
+  </Card>
+  <Card title="pw_assert" icon="circle-exclamation" href="/modules/pw_assert">
+    A portable assert API with configurable backends for crash reporting, logging, and more.
+  </Card>
+  <Card title="pw_kvs" icon="database" href="/modules/pw_kvs">
+    A key-value store designed for flash storage on microcontrollers, with wear leveling and power-loss safety.
+  </Card>
+  <Card title="pw_tokenizer" icon="barcode" href="/modules/pw_tokenizer">
+    Replaces string literals in log messages with compact tokens to reduce binary size and bandwidth usage.
+  </Card>
+  <Card title="pw_bluetooth" icon="bluetooth" href="/modules/pw_bluetooth">
+    A generic BLE API that can be implemented by different stacks, including `pw_bluetooth_sapphire`.
+  </Card>
+</CardGroup>
+
+## Typical project journey
+
+Starting a new project with Pigweed on Bazel typically follows these steps:
+
+<Steps>
+  <Step title="Fork the Sense example project">
+    Fork [Sense](https://cs.opensource.google/pigweed/showcase/sense), Pigweed's reference project. It is a complete, working Pigweed integration that you can strip down and build on.
+  </Step>
+  <Step title="Add vendor SDK support">
+    Add Bazel support for your vendor SDK. For many popular SDKs—such as the Raspberry Pi Pico C/C++ SDK—a Bazel module already exists in the Bazel Central Registry.
+  </Step>
+  <Step title="Create Pigweed wrappers around vendor SDKs">
+    Implement backends that wrap your vendor SDK for the Pigweed facades you need (for example, `pw_spi`, `pw_i2c`, or `pw_sys_io`). Check upstream Pigweed first—an implementation for your platform may already exist.
+  </Step>
+  <Step title="Set up device builds">
+    Configure cross-compilation toolchains and target platforms so your project can be built for and flashed onto your hardware.
+  </Step>
+</Steps>
+
+## Get started
+
+<CardGroup cols={3}>
+  <Card title="Quickstart with Bazel" icon="rocket" href="/quickstart/bazel">
+    The recommended path for all new Pigweed projects. Clone the Sense project and run your first build.
+  </Card>
+  <Card title="CMake integration" icon="hammer" href="/quickstart/cmake">
+    Add Pigweed to an existing CMake project using FetchContent or a Git submodule.
+  </Card>
+  <Card title="Zephyr integration" icon="microchip" href="/quickstart/zephyr">
+    Set up a Zephyr project that uses Pigweed modules and build it for `native_sim` or a Raspberry Pi Pico.
+  </Card>
+</CardGroup>

@@ -1,0 +1,220 @@
+---
+title: "Use Pigweed modules in a Zephyr project"
+description: "Set up a C++ Zephyr project that uses Pigweed modules, then build and run the app for native_sim simulation or on a Raspberry Pi Pico board."
+---
+
+This guide shows you how to set up a new C++-based Zephyr project that is ready to use Pigweed. You will clone the Zephyr quickstart repository, bootstrap a hermetic development environment, and build an app that uses `pw_log` and `pw_string` to log messages and Zephyr's GPIO Driver API to blink an LED. The app runs on both the `native_sim` simulator and physical Raspberry Pi Pico hardware.
+
+<Note>
+This guide has been validated on Debian-based Linux and macOS. Windows support is a work in progress.
+</Note>
+
+## Prerequisites
+
+- **Disk space**: After setup, the project uses approximately 19 GB. It clones the Zephyr and Pigweed repositories along with their dependencies, downloads toolchains, and creates a hermetic development environment.
+- **Operating system**: Debian-based Linux or macOS. Windows is not yet fully supported.
+- **Git** with support for recursive submodules.
+
+Complete Pigweed's first-time workstation setup before continuing:
+
+<Tabs>
+  <Tab title="Linux">
+    ```bash
+    sudo apt install git build-essential
+    sudo curl -LJo /etc/udev/rules.d/60-openocd.rules \
+      https://raw.githubusercontent.com/openocd-org/openocd/master/contrib/60-openocd.rules
+    ```
+  </Tab>
+  <Tab title="macOS">
+    ```bash
+    xcode-select --install
+    sudo spctl --master-disable
+    ```
+  </Tab>
+</Tabs>
+
+## Set up the project
+
+<Steps>
+  <Step title="Clone the Zephyr quickstart repository">
+    Clone the starter repo with recursive submodules. This downloads the main Pigweed and main Zephyr repositories as Git submodules.
+
+    ```bash
+    git clone --recursive \
+      https://pigweed.googlesource.com/pigweed/quickstart/zephyr \
+      zephyr-quickstart
+    ```
+  </Step>
+  <Step title="Change into the project directory">
+    ```bash
+    cd zephyr-quickstart
+    ```
+  </Step>
+  <Step title="Bootstrap the development environment">
+    ```bash
+    source bootstrap.sh
+    ```
+
+    Pigweed's bootstrap workflow creates a hermetic development environment, including toolchain setup. This step takes several minutes on first run while toolchains and dependencies are downloaded.
+
+    <Tip>
+    For subsequent development sessions, activate your environment with the faster activate script instead of running bootstrap again:
+
+    ```bash
+    source activate.sh
+    ```
+
+    You only need to re-run `bootstrap.sh` after updating your Zephyr or Pigweed submodules.
+    </Tip>
+  </Step>
+  <Step title="Initialize your West workspace">
+    Initialize the West workspace using the manifest that came with the starter repo:
+
+    ```bash
+    west init -l manifest
+    ```
+  </Step>
+  <Step title="Update the West workspace">
+    ```bash
+    west update
+    ```
+  </Step>
+  <Step title="(Optional) Initialize pw_ide for VS Code">
+    If you plan to work in VS Code, initialize `pw_ide` to enable code intelligence features and easy target switching:
+
+    ```bash
+    pw ide sync
+    ```
+  </Step>
+</Steps>
+
+## Build and run the app
+
+### On native_sim (host simulator)
+
+Build the quickstart app for the `native_sim` board and run it immediately:
+
+```bash
+export ZEPHYR_TOOLCHAIN_VARIANT=llvm && \
+  west build -p -b native_sim app -t run
+```
+
+You should see the app build and then print log messages to `stdout`:
+
+```
+[00:00:00.000,000] <inf> pigweed:  Hello, world!
+[00:00:00.000,000] <inf> pigweed:  LED state: OFF
+[00:00:01.010,000] <inf> pigweed:  LED state: ON
+[00:00:02.020,000] <inf> pigweed:  LED state: OFF
+[00:00:03.030,000] <inf> pigweed:  LED state: ON
+[00:00:04.040,000] <inf> pigweed:  LED state: OFF
+```
+
+<Warning>
+When building for `native_sim`, you must set `ZEPHYR_TOOLCHAIN_VARIANT` to `llvm`. Using the wrong toolchain variant causes a build failure. See the [troubleshooting section](#troubleshooting) for details.
+</Warning>
+
+You can also build and run an upstream Zephyr sample app to verify the environment:
+
+```bash
+west build -p -b native_sim third_party/zephyr/samples/basic/blinky -t run
+```
+
+### On Raspberry Pi Pico
+
+<Steps>
+  <Step title="Build for the Raspberry Pi Pico">
+    ```bash
+    export ZEPHYR_TOOLCHAIN_VARIANT=zephyr && \
+      west build -p -b rpi_pico app
+    ```
+
+    <Warning>
+    When building for physical boards, set `ZEPHYR_TOOLCHAIN_VARIANT` to `zephyr`, not `llvm`.
+    </Warning>
+  </Step>
+  <Step title="Install the Pico SDK and picotool">
+    Install the Pico SDK and `picotool` so you can flash the app over USB without manually entering `BOOTSEL` mode:
+
+    ```bash
+    pw package install pico_sdk
+    pw package install picotool
+    ```
+  </Step>
+  <Step title="Add udev rules (Linux only)">
+    Add the following udev rules to `/etc/udev/rules.d/49-pico.rules` (or `/usr/lib/udev/rules.d/49-pico.rules`). Create the file if it does not exist.
+
+    Then reload the rules:
+
+    ```bash
+    sudo udevadm control --reload-rules
+    sudo udevadm trigger
+    ```
+  </Step>
+  <Step title="Flash the app onto your Pico">
+    ```bash
+    picotool reboot -f -u && \
+      sleep 3 && \
+      picotool load -x ./build/zephyr/zephyr.elf
+    ```
+  </Step>
+</Steps>
+
+## How Pigweed integrates with Zephyr
+
+Pigweed modules integrate with Zephyr through CMake and Kconfig. When `CONFIG_ZEPHYR_PIGWEED_MODULE` is set in your Zephyr project, Pigweed's top-level `CMakeLists.txt` automatically configures the appropriate backends based on your Kconfig selections.
+
+For example, enabling `CONFIG_PIGWEED_LOG_ZEPHYR` in your `prj.conf` binds `pw_log` to Zephyr's native logging subsystem:
+
+```ini prj.conf
+CONFIG_PIGWEED_LOG_ZEPHYR=y
+```
+
+This binding is handled by `pw_set_zephyr_backend_ifdef` in Pigweed's CMake configuration. You do not need to call `pw_set_backend` manually for Zephyr-aware backends.
+
+## Troubleshooting
+
+### `fatal error: bits/c++config.h: No such file or directory`
+
+If you see this compilation error, your `ZEPHYR_TOOLCHAIN_VARIANT` environment variable is set incorrectly:
+
+- Set it to `llvm` when building for `native_sim`.
+- Set it to `zephyr` when building for physical boards.
+
+The error occurs because the system GCC headers are being used instead of the LLVM headers when targeting `native_sim`. Here is an example of what the error looks like:
+
+```
+[10/109] Building CXX object modules/pigweed/pw_string/CMakeFiles/pw_string.to_string.dir/type_to_string.cc.obj
+FAILED: modules/pigweed/pw_string/CMakeFiles/pw_string.to_string.dir/type_to_string.cc.obj
+...
+In file included from ~/zephyr-quickstart/third_party/pigweed/pw_string/public/pw_string/type_to_string.h:20,
+                 from ~/zephyr-quickstart/third_party/pigweed/pw_string/type_to_string.cc:15:
+/usr/include/c++/13/cstdint:38:10: fatal error: bits/c++config.h: No such file or directory
+   38 | #include <bits/c++config.h>
+      |          ^~~~~~~~~~~~~~~~~~
+compilation terminated.
+```
+
+To fix it, set the correct variant before running your build:
+
+```bash
+export ZEPHYR_TOOLCHAIN_VARIANT=llvm   # for native_sim
+export ZEPHYR_TOOLCHAIN_VARIANT=zephyr # for physical boards
+```
+
+## Next steps
+
+<CardGroup cols={2}>
+  <Card title="Introduction to Pigweed" icon="book-open" href="/introduction">
+    Learn about the facade/backend pattern and how Pigweed's Zephyr backends work.
+  </Card>
+  <Card title="Key modules" icon="cubes" href="/modules/pw_log">
+    Explore `pw_log`, `pw_string`, `pw_rpc`, and other modules available for Zephyr projects.
+  </Card>
+  <Card title="Bazel quickstart" icon="rocket" href="/quickstart/bazel">
+    Start a new standalone Pigweed project using the recommended Bazel workflow.
+  </Card>
+  <Card title="CMake integration" icon="hammer" href="/quickstart/cmake">
+    Learn more about configuring Pigweed backends in CMake-based projects.
+  </Card>
+</CardGroup>

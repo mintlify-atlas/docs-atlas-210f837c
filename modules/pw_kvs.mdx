@@ -1,0 +1,139 @@
+---
+title: "pw_kvs: flash-backed key-value storage"
+description: "Log-structured KVS for NOR flash with integrated wear leveling, redundancy, and corruption resilience. No full filesystem required. Configurable after shipping."
+---
+
+`pw_kvs` is a flash-backed, persistent key-value storage (KVS) system with integrated wear leveling and redundancy, targeting NOR flash devices where a full filesystem is not needed. It uses a log-structured on-disk format where entries are appended sequentially, which provides a minimal set of invariants and improves robustness against unexpected power loss.
+
+## Key properties
+
+<CardGroup cols={2}>
+  <Card title="Wear leveling" icon="rotate">
+    Spreads writes across flash sectors to extend the life of the storage medium, rather than repeatedly writing to the same sector.
+  </Card>
+  <Card title="Corruption resilience" icon="shield">
+    Optionally stores multiple copies of each entry spread across sectors. Detects corrupted entries on read and falls back to a previous valid copy.
+  </Card>
+  <Card title="Flexibility" icon="sliders">
+    Supports configuration changes after a product has shipped. A firmware update can increase KVS size or change redundancy levels without losing data.
+  </Card>
+  <Card title="Simple on-disk format" icon="database">
+    Log-structured database with sequentially appended entries. Simple invariants simplify implementation and improve power-loss robustness.
+  </Card>
+</CardGroup>
+
+## Setup
+
+A `KeyValueStore` requires a `FlashPartition` (a view into your NOR flash) and an `EntryFormat` specifying the magic value and checksum algorithm.
+
+```cpp
+#include "pw_kvs/crc16_checksum.h"
+#include "pw_kvs/key_value_store.h"
+#include "pw_kvs/flash_test_partition.h"
+
+constexpr size_t kMaxSectors = 6;
+constexpr size_t kMaxEntries = 64;
+
+// Create a checksum instance and entry format.
+pw::kvs::ChecksumCrc16 checksum;
+const pw::kvs::EntryFormat kvs_format = {
+    .magic = 0xd253a8a9,  // Use a random number in production.
+    .checksum = &checksum,
+};
+
+// Instantiate the KVS. Buffers are allocated at compile time.
+pw::kvs::KeyValueStoreBuffer<kMaxEntries, kMaxSectors> kvs(
+    &pw::kvs::FlashTestPartition(),
+    kvs_format
+);
+
+// Initialize (reads existing data on boot).
+PW_CHECK_OK(kvs.Init());
+```
+
+## Core API
+
+### Put
+
+```cpp
+// Store a POD value.
+uint32_t boot_count = 42;
+PW_CHECK_OK(kvs.Put("boot_count", boot_count));
+
+// Store a byte span.
+std::array<std::byte, 8> blob = {/* ... */};
+PW_CHECK_OK(kvs.Put("my_blob", pw::as_bytes(pw::span(blob))));
+```
+
+### Get
+
+```cpp
+// Read a stored value.
+uint32_t stored_count;
+pw::Status status = kvs.Get("boot_count", &stored_count);
+if (status.IsNotFound()) {
+  stored_count = 0;  // First boot; key doesn't exist yet.
+} else {
+  PW_CHECK_OK(status);
+}
+```
+
+### Delete and Has
+
+```cpp
+// Remove a key.
+PW_CHECK_OK(kvs.Delete("my_blob"));
+
+// Check if a key exists without reading the value.
+if (kvs.Has("boot_count").ok()) {
+  PW_LOG_INFO("boot_count key exists");
+}
+```
+
+### Iterating entries
+
+```cpp
+// Iterate over all key-value entries.
+for (const pw::kvs::KeyValueStore::Entry& entry : kvs) {
+  PW_LOG_INFO("Key: %s, size: %u bytes",
+              entry.key(),
+              static_cast<unsigned>(entry.value_size()));
+}
+```
+
+## Redundancy and wear leveling
+
+By default `pw_kvs` stores one copy of each key-value entry. Setting redundancy to 2 or more stores the entry across multiple flash sectors, allowing the KVS to recover from single-sector corruption:
+
+```cpp
+constexpr pw::kvs::Options kOptions{
+    .redundancy = 2,  // Store each entry in 2 sectors.
+    .verify_on_read = true,
+};
+
+pw::kvs::KeyValueStoreBuffer<64, 32> kvs(
+    &flash_partition, kEntryFormat, kOptions);
+```
+
+<Note>
+  Higher redundancy increases flash usage proportionally. A redundancy of 2 requires at least 2 free sectors at all times and roughly doubles write amplification.
+</Note>
+
+## Template parameters
+
+`KeyValueStoreBuffer<kMaxEntries, kMaxUsableSectors>` allocates entry and sector metadata on the stack or in BSS at compile time, requiring no dynamic allocation.
+
+| Parameter | Description |
+|---|---|
+| `kMaxEntries` | Maximum number of distinct keys the KVS will track |
+| `kMaxUsableSectors` | Maximum number of flash sectors the KVS will use |
+
+Choose these values based on your flash partition size and expected number of unique keys. The KVS will assert at initialization if the flash partition contains more sectors than `kMaxUsableSectors`.
+
+## On-disk format overview
+
+The log-structured format appends a new entry every time a key is written. Older entries for the same key become invalid. Garbage collection consolidates sectors by erasing sectors containing only invalid entries. This design means:
+
+- A sudden power loss never corrupts a previously valid entry.
+- Entries are validated with a CRC on every read.
+- Wear is spread naturally because new entries go to the least-used sectors.

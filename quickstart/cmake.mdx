@@ -1,0 +1,197 @@
+---
+title: "Integrate Pigweed into a CMake project"
+description: "Add Pigweed to an existing CMake project using FetchContent or a Git submodule, configure backends, and start using Pigweed modules."
+---
+
+Pigweed provides partial CMake support for teams that are integrating it into existing CMake-based projects. Bazel is Pigweed's recommended build system for new projects—CMake support is maintained for teams that cannot migrate. This guide shows you how to add Pigweed as a CMake dependency, configure the required backends, and use modules in your own targets.
+
+<Warning>
+Pigweed does not recommend starting new projects with CMake. If you are starting a new project, use the [Bazel quickstart](/quickstart/bazel) instead. CMake support is provided for existing projects and may not receive the same level of investment as Bazel support.
+</Warning>
+
+## Prerequisites
+
+- **CMake 3.20 or later.** Pigweed's `CMakeLists.txt` requires `cmake_minimum_required(VERSION 3.20)`.
+- **Git** installed and available on your `PATH`.
+- A working C++ toolchain for your host and target platforms.
+
+## Add Pigweed as a dependency
+
+You can add Pigweed to your CMake project either by using CMake's `FetchContent` module or by adding Pigweed as a Git submodule.
+
+<Tabs>
+  <Tab title="FetchContent (recommended)">
+    Add the following to your top-level `CMakeLists.txt`:
+
+    ```cmake CMakeLists.txt
+    cmake_minimum_required(VERSION 3.20)
+    project(my_project)
+
+    include(FetchContent)
+
+    FetchContent_Declare(
+      pigweed
+      GIT_REPOSITORY https://pigweed.googlesource.com/pigweed/pigweed
+      GIT_TAG        c00e9e430addee0c8add16c32eb6d8ab94189b9e
+    )
+
+    FetchContent_MakeAvailable(pigweed)
+
+    # Make the PW_ROOT environment variable available to Pigweed modules.
+    FetchContent_GetProperties(pigweed SOURCE_DIR PIGWEED_SOURCE_DIR)
+    set(ENV{PW_ROOT} "${PIGWEED_SOURCE_DIR}")
+
+    # Include the main Pigweed CMake file.
+    include($ENV{PW_ROOT}/pw_build/pigweed.cmake)
+    ```
+
+    Replace the `GIT_TAG` value with the commit hash you want to pin to. You can find the latest tip-of-tree commit in the **History** tab in [CodeSearch](https://cs.opensource.google/pigweed/pigweed).
+  </Tab>
+  <Tab title="Git submodule">
+    Add Pigweed as a Git submodule:
+
+    ```bash
+    git submodule add https://pigweed.googlesource.com/pigweed/pigweed third_party/pigweed
+    git submodule update --init --recursive
+    ```
+
+    Then reference the submodule from your `CMakeLists.txt`:
+
+    ```cmake CMakeLists.txt
+    cmake_minimum_required(VERSION 3.20)
+    project(my_project)
+
+    set(ENV{PW_ROOT} "${CMAKE_CURRENT_SOURCE_DIR}/third_party/pigweed")
+    include($ENV{PW_ROOT}/pw_build/pigweed.cmake)
+
+    add_subdirectory(third_party/pigweed)
+    ```
+  </Tab>
+</Tabs>
+
+## Configure backends
+
+Pigweed uses a facade/backend pattern: each module defines a hardware-agnostic interface (the facade), and you select a concrete implementation (the backend) for your platform. You must configure backends before defining your own targets.
+
+Use `pw_set_backend` to bind a facade to a backend:
+
+```cmake CMakeLists.txt
+# Configure the logging backend.
+pw_set_backend(pw_log pw_log_basic)
+
+# Configure the assert backend.
+pw_set_backend(pw_assert pw_assert_log)
+```
+
+For Zephyr-based builds, Pigweed provides `pw_set_zephyr_backend_ifdef` to conditionally configure backends based on Kconfig options. This is handled automatically when `CONFIG_ZEPHYR_PIGWEED_MODULE` is set. The following is an example from Pigweed's own `CMakeLists.txt`:
+
+```cmake CMakeLists.txt
+if(CONFIG_ZEPHYR_PIGWEED_MODULE)
+  pw_set_zephyr_backend_ifdef(CONFIG_PIGWEED_LOG_ZEPHYR
+      pw_log pw_log_zephyr pw_log/backend.cmake)
+  pw_set_zephyr_backend_ifdef(CONFIG_PIGWEED_ASSERT_ZEPHYR
+      pw_assert.assert pw_assert_zephyr.assert pw_assert/backend.cmake)
+endif()
+```
+
+## Use Pigweed modules
+
+Pigweed modules are exposed as CMake targets. Link against them using `target_link_libraries`.
+
+### Link against a module directly
+
+```cmake CMakeLists.txt
+add_library(my_library my_library.cc)
+target_link_libraries(my_library PUBLIC pw_containers.vector)
+```
+
+### Use pw_add_library (recommended)
+
+For your own libraries that depend on Pigweed, use `pw_add_library`. It handles Pigweed-specific configuration automatically:
+
+```cmake CMakeLists.txt
+include($ENV{PW_ROOT}/pw_build/pigweed.cmake)
+
+pw_add_library(my_library
+  SOURCES
+    my_library.cc
+  PUBLIC_DEPS
+    pw_containers.vector
+    pw_log
+)
+```
+
+### Example: using pw_containers and pw_log
+
+The following is a minimal example of a library using `pw::Vector` from `pw_containers` and `pw_log`:
+
+```cpp my_library.cc
+#include "pw_containers/vector.h"
+#include "pw_log/log.h"
+
+void process_items() {
+  pw::Vector<int, 8> items;
+  items.push_back(42);
+  PW_LOG_INFO("Item count: %d", static_cast<int>(items.size()));
+}
+```
+
+```cmake CMakeLists.txt
+pw_add_library(my_library
+  SOURCES
+    my_library.cc
+  PUBLIC_DEPS
+    pw_containers.vector
+    pw_log
+)
+```
+
+### Protobuf code generation
+
+Pigweed provides CMake support for generating C++ code from Protobuf files:
+
+```cmake CMakeLists.txt
+include($ENV{PW_ROOT}/pw_protobuf_compiler/proto.cmake)
+
+pw_proto_library(my_protos
+  SOURCES
+    my_proto.proto
+)
+
+pw_add_library(my_lib
+  SOURCES
+    my_lib.cc
+  PUBLIC_DEPS
+    my_protos.pwpb
+)
+```
+
+## Configure module subdirectories
+
+Pigweed's modules are included in the build using `add_subdirectory` with `EXCLUDE_FROM_ALL`. This means modules are only built when explicitly referenced by another target. You do not need to include all modules—only include the ones you use:
+
+```cmake CMakeLists.txt
+add_subdirectory($ENV{PW_ROOT}/pw_log EXCLUDE_FROM_ALL)
+add_subdirectory($ENV{PW_ROOT}/pw_assert EXCLUDE_FROM_ALL)
+add_subdirectory($ENV{PW_ROOT}/pw_containers EXCLUDE_FROM_ALL)
+add_subdirectory($ENV{PW_ROOT}/pw_string EXCLUDE_FROM_ALL)
+```
+
+When using `FetchContent` or a submodule that includes Pigweed's top-level `CMakeLists.txt`, all module subdirectories are already registered. You can reference any module target directly from your `target_link_libraries` calls.
+
+## Next steps
+
+<CardGroup cols={2}>
+  <Card title="Introduction to Pigweed" icon="book-open" href="/introduction">
+    Learn about the facade/backend pattern and how Pigweed modules are structured.
+  </Card>
+  <Card title="Key modules" icon="cubes" href="/modules/pw_rpc">
+    Explore `pw_rpc`, `pw_log`, `pw_tokenizer`, and other foundational modules.
+  </Card>
+  <Card title="Bazel quickstart" icon="rocket" href="/quickstart/bazel">
+    Start a new project using Pigweed's recommended Bazel-based workflow.
+  </Card>
+  <Card title="Zephyr integration" icon="microchip" href="/quickstart/zephyr">
+    Use Pigweed modules in a Zephyr RTOS project with CMake-based builds.
+  </Card>
+</CardGroup>

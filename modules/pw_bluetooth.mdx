@@ -1,0 +1,156 @@
+---
+title: "pw_bluetooth: Bluetooth stack for embedded systems"
+description: "Generic BLE host API facade plus pw_bluetooth_sapphire: a production Bluetooth stack, Bluetooth SIG certified, deployed in millions of Google Nest devices."
+---
+
+Pigweed's Bluetooth support is composed of two complementary modules: `pw_bluetooth`, which defines the generic C++ host API facade and low-level packet utilities, and `pw_bluetooth_sapphire`, which provides a production-grade dual-mode Bluetooth host stack implementing those APIs. Together they offer a portable, well-tested path to Bluetooth on embedded targets.
+
+## pw_bluetooth — generic BLE host API
+
+`pw_bluetooth` contains the generic interfaces and types for a Bluetooth Host API. Currently, only Low Energy (BLE) APIs exist.
+
+<Note>
+  The `pw_bluetooth` host API is still under construction and not yet stable. Contact the Pigweed team before building production systems on it.
+</Note>
+
+### Emboss packet definitions
+
+`pw_bluetooth` ships [Emboss](https://github.com/google/emboss) packet definitions for structured access to Bluetooth packets without hand-written serialization code. Defined protocols include HCI, L2CAP, and H4.
+
+<Steps>
+  <Step title="Add Emboss to your project">
+    Follow the setup instructions in `module-pw_third_party_emboss`.
+  </Step>
+  <Step title="Add the Emboss target to your build">
+
+    ```bazel
+    # For HCI packets:
+    deps = ["@pigweed//pw_bluetooth:emboss_hci_group"]
+    ```
+
+  </Step>
+  <Step title="Include generated headers and construct views">
+
+    ```cpp
+    #include "pw_bluetooth/hci_android.emb.h"
+    #include "pw_bluetooth/hci_commands.emb.h"
+
+    // Construct an Emboss view over a byte buffer.
+    std::array<std::byte, 8> buffer;
+    auto view = MakeEmbossView<SomeHciPacketView>(buffer);
+    ```
+
+  </Step>
+</Steps>
+
+### HCI snoop log
+
+`pw_bluetooth` includes an HCI snoop log implementation for recording Rx/Tx HCI traffic. Integrate it into your H4 UART driver:
+
+```cpp
+class H4Uart {
+ public:
+  void OnH4PacketReceived(proxy::H4PacketInterface& hci_packet) {
+    snoop_.addRx(packet);
+  }
+  void OnH4PacketTransmitted(proxy::H4PacketInterface& hci_packet) {
+    snoop_.addTx(packet);
+  }
+  void GetSnoopLog() { snoop_.DumpToLog(); }
+
+ private:
+  pw::bluetooth::SnoopBuffer</*kTotalSize=*/4096, /*kMaxHciPacketSize=*/128>
+      snoop_{pw::chrono::VirtualSystemClock::RealClock()};
+};
+```
+
+When tracing is enabled (`PW_TRACE_ENABLE` non-zero), snoop log entries are automatically captured as instant trace events tagged with packet type, size, direction, and protocol-specific fields.
+
+## pw_bluetooth_sapphire — production host stack
+
+`pw_bluetooth_sapphire` is a dual-mode Bluetooth host stack that originated as the Fuchsia OS Bluetooth stack. It is certified by the Bluetooth SIG and is running in production on millions of devices.
+
+<CardGroup cols={2}>
+  <Card title="Open source" icon="github">
+    Unlike vendor stacks, the full source is available, making debugging and contributing fixes straightforward.
+  </Card>
+  <Card title="Bluetooth SIG certified" icon="award">
+    Certified as "Google Sapphire 1.0 Bluetooth Core Host Solution" against Bluetooth Core Spec 5.0 in 2020.
+  </Card>
+  <Card title="Excellent test coverage" icon="check-circle">
+    Comprehensive unit and integration tests reduce bugs and simplify long-term maintenance.
+  </Card>
+  <Card title="Pigweed-integrated" icon="puzzle">
+    Logs, asserts, randomness, timers, async, and strings all use Pigweed modules — no custom platform glue required.
+  </Card>
+</CardGroup>
+
+### Devices running Sapphire
+
+Sapphire is running in production on millions of units including:
+
+- Google Nest Hub (1st Gen)
+- Google Nest Hub (2nd Gen)
+- Google Nest Hub Max
+
+### Architecture
+
+Sapphire is composed of layered protocol libraries. HCI is the foundation; L2CAP builds on HCI; ATT builds on L2CAP; GATT builds on ATT; and GAP orchestrates everything.
+
+| Library | Role |
+|---|---|
+| HCI / Transport | Processes ACL, command, and event packets between host and controller |
+| L2CAP | Multiplexes a single ACL connection into multiple channels |
+| SDP | Serves BR/EDR service database and searches peers |
+| SM | Implements LE security and pairing |
+| ATT | Attribute Protocol PDUs, flow control, and database |
+| GATT | GATT server and client |
+| GAP | Device discovery and connection management |
+| SCO | Synchronous audio data (Hands-Free Profile) |
+| ISO | Isochronous channels for LE Audio |
+
+### Building Sapphire
+
+<Tabs>
+  <Tab title="Bazel">
+
+```bash
+bazelisk build --config googletest //pw_bluetooth_sapphire/host/...
+bazelisk test --config googletest //pw_bluetooth_sapphire/host/...
+```
+
+  </Tab>
+  <Tab title="GN">
+
+Install required packages and configure GN args:
+
+```bash
+pw package install boringssl
+pw package install emboss
+pw package install googletest
+```
+
+```
+# In your GN args:
+dir_pw_third_party_boringssl = "/path/to/.environment/packages/boringssl"
+dir_pw_third_party_emboss = "/path/to/.environment/packages/emboss"
+dir_pw_third_party_googletest = "/path/to/.environment/packages/googletest"
+pw_bluetooth_sapphire_ENABLED = true
+pw_unit_test_BACKEND = "//pw_unit_test:googletest"
+```
+
+  </Tab>
+</Tabs>
+
+### Certification
+
+The Sapphire host stack is listed on the Bluetooth SIG Qualification Workspace as **"Google Sapphire 1.0 Bluetooth Core Host Solution"** (Bluetooth Core Spec 5.0, certified 2020). You can add it as a component in your own product certification at the [Qualification Workspace](https://qualification.bluetooth.com/ListingDetails/112941).
+
+## Roadmap
+
+- Stabilize the `pw_bluetooth` host API (targeting 2025)
+- Implement all `pw_bluetooth` APIs in `pw_bluetooth_sapphire`
+- Optimize memory footprint for constrained embedded targets
+- Add BR/EDR APIs
+- Add CLI for controlling the stack over RPC
+- Add metrics and runtime configuration options

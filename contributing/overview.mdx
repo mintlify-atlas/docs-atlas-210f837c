@@ -1,0 +1,285 @@
+---
+title: "Contributing to Pigweed"
+description: "Everything you need to know to contribute code, documentation, or a new module to upstream Pigweed—from setup through code review and merge."
+---
+
+Pigweed is an open source project and welcomes contributions from the community. This guide walks you through the end-to-end process: signing the CLA, cloning the repository, pushing a change to Gerrit for review, and getting it merged. If you don't have a specific contribution in mind, check the [issue tracker](https://pwbug.dev) for good first issues or bring-it-home changes that need a final push.
+
+## Before you start
+
+<CardGroup cols={2}>
+  <Card title="Issue tracker" icon="bug" href="https://pwbug.dev">
+    File bugs, browse open issues, and find good first issues tagged for new contributors.
+  </Card>
+  <Card title="Discord community" icon="discord" href="https://discord.gg/M9NSeTA">
+    Chat with the Pigweed team and community in real time. The best place to ask questions before starting a large change.
+  </Card>
+</CardGroup>
+
+<Note>
+Before making major changes or writing a SEED design document, contact the team on [Discord](https://discord.gg/M9NSeTA) or in the [issue tracker](https://pwbug.dev). The Pigweed team always holds design discussions before accepting large changes.
+</Note>
+
+## Expectations
+
+Every contributor must meet these expectations before sending code. If you cannot commit to all of them, please [create an issue](https://pwbug.dev) instead of sending a change.
+
+<AccordionGroup>
+  <Accordion title="Community guidelines">
+    All participants must follow the Pigweed code of conduct and [Google's Open Source Community Guidelines](https://opensource.google/conduct/). This applies in all project spaces—issue comments, code review, Discord, and mailing list.
+  </Accordion>
+  <Accordion title="Complete solutions">
+    Contributions must be complete solutions accompanied by documentation, tests, and support for all three primary build systems: Bazel, GN, and CMake. Soong support is optional but appreciated. For most patches, following the pattern of existing code is sufficient.
+  </Accordion>
+  <Accordion title="Communications around major changes">
+    Before starting major refactors, new modules, or SEED proposals, discuss your plan with the team in [Discord](https://discord.gg/M9NSeTA) or the [issue tracker](https://pwbug.dev). The team engages in design discussions before accepting large changes.
+  </Accordion>
+</AccordionGroup>
+
+## System requirements
+
+Your development host must meet these requirements before you begin:
+
+- **Operating system**: Linux has the best support, then macOS, then Windows.
+- **Disk space**: After a full build, the repository takes about 10 GB. Pigweed hermetically downloads multiple cross-platform toolchains and builds for many hardware architectures.
+
+## Setup
+
+<Steps>
+  <Step title="Sign the Contributor License Agreement">
+    Sign the [Google Open Source Contributor License Agreement](https://cla.developers.google.com/). If you have already signed it for another Google project, you don't need to sign it again. The CLA gives Pigweed permission to redistribute your contribution while you and your employer retain the copyright.
+  </Step>
+  <Step title="Install developer tools">
+    Complete the [first-time setup guide](/quickstart/bazel) for your operating system, then install Bazelisk. Bazel automatically downloads and configures all cross-platform toolchains—no manual compiler installation is needed.
+  </Step>
+  <Step title="Clone the repository">
+    Clone the upstream Pigweed repository and change into it:
+
+    ```bash
+    git clone https://pigweed.googlesource.com/pigweed/pigweed
+    cd pigweed
+    ```
+  </Step>
+  <Step title="Configure Gerrit access">
+    All Pigweed code review happens on [Gerrit](https://www.gerritcodereview.com/). The GitHub mirror is read-only. Set up push access:
+
+    1. Obtain a login cookie from the [Gerrit new password page](https://pigweed.googlesource.com/new-password). Use the same email you used for the CLA.
+    2. Install the Gerrit commit hook so that a `Change-Id` is added automatically to every commit message:
+
+    <Tabs>
+      <Tab title="Linux / macOS">
+        ```bash
+        f=`git rev-parse --git-dir`/hooks/commit-msg ; mkdir -p $(dirname $f) ; curl -Lo $f https://gerrit-review.googlesource.com/tools/hooks/commit-msg ; chmod +x $f
+        ```
+      </Tab>
+      <Tab title="Windows">
+        ```bash
+        git rev-parse --git-dir > gitrepopath.txt & set /p "g="< gitrepopath.txt & del gitrepopath.txt & call set "f=%g%/hooks" & call mkdir "%f%" & call curl -Lo "%f%/commit-msg" https://gerrit-review.googlesource.com/tools/hooks/commit-msg
+        ```
+      </Tab>
+    </Tabs>
+  </Step>
+</Steps>
+
+## Bootstrap the build environment (GN)
+
+If you are working with the GN build system, bootstrap the Pigweed environment before building:
+
+<Tabs>
+  <Tab title="Bash">
+    ```bash
+    . bootstrap.sh
+    ```
+  </Tab>
+  <Tab title="Fish">
+    ```bash
+    . bootstrap.fish
+    ```
+  </Tab>
+  <Tab title="Windows">
+    ```bash
+    bootstrap.bat
+    ```
+  </Tab>
+</Tabs>
+
+After the initial bootstrap, you can re-activate the previously bootstrapped environment more quickly in future sessions:
+
+<Tabs>
+  <Tab title="Bash">
+    ```bash
+    . activate.sh
+    ```
+  </Tab>
+  <Tab title="Fish">
+    ```bash
+    . activate.fish
+    ```
+  </Tab>
+  <Tab title="Windows">
+    ```bash
+    activate.bat
+    ```
+  </Tab>
+</Tabs>
+
+## Build reference
+
+<AccordionGroup>
+  <Accordion title="Bazel: build everything">
+    ```bash
+    bazelisk build //...
+    ```
+    Bazel automatically downloads and sets up all dependencies. No manual toolchain setup is required.
+  </Accordion>
+  <Accordion title="Bazel: build a single target">
+    Inspect the relevant `BUILD.bazel` file to find the target name, then build it:
+
+    ```bash
+    bazelisk build //pw_containers:vector
+    ```
+
+    When the target name matches the directory name, you can shorten the command:
+
+    ```bash
+    bazelisk build //pw_bytes
+    ```
+  </Accordion>
+  <Accordion title="Bazel: run all tests">
+    ```bash
+    bazelisk test //...
+    ```
+  </Accordion>
+  <Accordion title="Bazel: auto-rebuild on file changes">
+    ```bash
+    bazelisk run //:watch build //...
+    ```
+  </Accordion>
+  <Accordion title="GN: configure and build">
+    ```bash
+    gn gen out
+    ninja -C out
+    ```
+  </Accordion>
+  <Accordion title="GN: watch and rebuild automatically">
+    ```bash
+    pw watch
+    ```
+  </Accordion>
+</AccordionGroup>
+
+## Creating your change
+
+### Commit message conventions
+
+Follow the Pigweed commit message style. A presubmit check enforces commit title formatting. Commit titles must identify the affected module or area, for example:
+
+```
+pw_tokenizer: Add base64 encode helper
+```
+
+### Pushing to Gerrit
+
+Always use this command to push your change for review:
+
+```bash
+git push origin HEAD:refs/for/main
+```
+
+### Amending a change
+
+When you need to update code in an existing change, amend rather than adding a new commit:
+
+```bash
+git commit --amend
+```
+
+If you have accumulated incremental commits and need to squash them before review, use an interactive rebase:
+
+```bash
+git rebase -i HEAD~10
+# Mark incremental commits with `f` or `fixup`
+```
+
+## Code review
+
+### Presubmit checks
+
+Pigweed's presubmit suite runs automated builds, tests, linters, and formatters. To dry-run the checks before your change is reviewed, ask a committer to kick them off for you—only committers can start a dry run. Catching issues early avoids multiple review round-trips.
+
+You can also run the formatter locally at any time:
+
+```bash
+pw format --fix
+```
+
+Or install it as a git push hook:
+
+```bash
+pw presubmit --install
+```
+
+### Selecting reviewers
+
+Look for `OWNERS` files near the code you changed—those people should be your reviewers. If you cannot find owners, add `gwsq-pigweed@pigweed.google.com.iam.gserviceaccount.com` as a reviewer; Gerrit will automatically choose an appropriate person.
+
+### Merging
+
+Your change needs approval from two committers before it can be merged. Only committers can merge changes. Stale changes (no activity for three months) are marked Abandoned in Gerrit, but this does not mean rejection—you can reopen your change when you are ready to continue.
+
+<Warning>
+All code reviews happen on [Gerrit](https://pigweed-review.googlesource.com/). Pigweed does not accept GitHub pull requests—the GitHub mirror is read-only. Push your change to Gerrit using `git push origin HEAD:refs/for/main`.
+</Warning>
+
+## Creating a new module
+
+New upstream modules must be named with the `pw_` prefix. Use the module creation command to scaffold the necessary files:
+
+```bash
+./pw module create pw_your_module_name
+```
+
+After running this command, fill in the generated structure:
+
+<Steps>
+  <Step title="Add public C++ headers">
+    Place headers under `{module_dir}/public/{module_name}/`. Exposed private headers go under `public/{module_name}/internal/`.
+  </Step>
+  <Step title="Add implementation files">
+    C++ implementation files (`.cc`) go at the top level of the module directory.
+  </Step>
+  <Step title="Write module documentation">
+    Add a `docs.rst` landing page to `{module_dir}/`. Additional doc pages (`guides.rst`, `api.rst`, etc.) are optional.
+  </Step>
+  <Step title="Add build targets">
+    Add targets to `BUILD.bazel`, `BUILD.gn`, and `CMakeLists.txt`. All three primary build systems are required.
+  </Step>
+  <Step title="Verify the module">
+    Run the module check tool to catch configuration issues early:
+
+    ```bash
+    ./pw module check {module_dir}
+    ```
+  </Step>
+</Steps>
+
+<Tip>
+Discuss your module idea with the community on [Discord](https://discord.gg/M9NSeTA) or the [mailing list](https://groups.google.com/forum/#!forum/pigweed) before investing heavily in the implementation. This prevents accidentally duplicating existing work.
+</Tip>
+
+## Community channels
+
+<CardGroup cols={2}>
+  <Card title="Discord" icon="discord" href="https://discord.gg/M9NSeTA">
+    The primary real-time community space. Use it to ask questions, discuss design ideas, and stay up to date with Pigweed development.
+  </Card>
+  <Card title="Issue tracker" icon="circle-exclamation" href="https://pwbug.dev">
+    Report bugs, request features, and track issues. Short link: `pwbug.dev`.
+  </Card>
+  <Card title="Mailing list" icon="envelope" href="https://groups.google.com/forum/#!forum/pigweed">
+    The `pigweed@googlegroups.com` mailing list for longer discussions and announcements.
+  </Card>
+  <Card title="Code review" icon="code-pull-request" href="https://pigweed-review.googlesource.com">
+    Browse open changes and reviews on the Pigweed Gerrit instance.
+  </Card>
+</CardGroup>

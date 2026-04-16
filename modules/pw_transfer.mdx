@@ -1,0 +1,243 @@
+---
+title: "pw_transfer: reliable data transfer over pw_rpc"
+description: "Reliable bulk data transfer protocol built on pw_rpc. Supports C++, Python, TypeScript, and Java clients, with windowed flow control and three-way handshake."
+---
+
+`pw_transfer` is a reliable data transfer protocol that runs on top of Pigweed RPC. It implements its own reliability mechanisms — including timeouts, data retransmissions, and three-way handshakes — because `pw_rpc` itself is considered an unreliable communications channel. Transfers run as a series of protobuf-encoded chunks exchanged over an RPC stream.
+
+## Transfer thread setup
+
+Both the client and server require a dedicated transfer thread to process events safely. A single thread can be shared between a client and a server on the same system.
+
+The thread needs two buffers:
+
+- A **chunk buffer** — stages packets received from the RPC system. Must hold the largest possible chunk.
+- An **encode buffer** — encodes outgoing RPC packets. Must be at least as large as the MTU.
+
+```cpp
+#include "pw_transfer/transfer_thread.h"
+
+namespace {
+
+constexpr size_t kMaxConcurrentClientTransfers = 5;
+constexpr size_t kMaxConcurrentServerTransfers = 3;
+constexpr size_t kMaxTransmissionUnit = 512;
+constexpr size_t kMaxTransferChunkSizeBytes = 480;
+
+std::array<std::byte, kMaxTransferChunkSizeBytes> chunk_buffer;
+std::array<std::byte, kMaxTransmissionUnit> encode_buffer;
+
+pw::transfer::Thread<kMaxConcurrentClientTransfers,
+                     kMaxConcurrentServerTransfers>
+    transfer_thread(chunk_buffer, encode_buffer);
+
+}  // namespace
+
+pw::transfer::TransferThread& GetSystemTransferThread() {
+  return transfer_thread;
+}
+```
+
+## Transfer server — handler interface
+
+Each transferable resource on the server side is represented by a `Handler`. Implement `ReadOnlyHandler`, `WriteOnlyHandler`, or `ReadWriteHandler` for each resource.
+
+```cpp
+#include "pw_stream/memory_stream.h"
+#include "pw_transfer/transfer.h"
+
+// A simple handler that reads from an in-memory buffer.
+class SimpleBufferReadHandler : public pw::transfer::ReadOnlyHandler {
+ public:
+  SimpleBufferReadHandler(uint32_t resource_id, pw::ConstByteSpan data)
+      : ReadOnlyHandler(resource_id), reader_(data) {
+    set_reader(reader_);
+  }
+
+ private:
+  pw::stream::MemoryReader reader_;
+};
+```
+
+Register the handler and service with the RPC server:
+
+```cpp
+#include "pw_transfer/transfer.h"
+
+namespace {
+
+constexpr size_t kDefaultMaxBytesToReceive = 16384;
+
+pw::transfer::TransferService transfer_service(GetSystemTransferThread(),
+                                               kDefaultMaxBytesToReceive);
+
+constexpr uint32_t kMagicBufferResourceId = 1;
+char magic_buffer_to_transfer[256] = {/* ... */};
+SimpleBufferReadHandler magic_buffer_handler(kMagicBufferResourceId,
+                                             magic_buffer_to_transfer);
+
+}  // namespace
+
+void InitTransferService() {
+  bool success = transfer_service.RegisterHandler(magic_buffer_handler);
+  GetSystemRpcServer().RegisterService(transfer_service);
+}
+```
+
+## Transfer client — C++
+
+```cpp
+#include "pw_transfer/client.h"
+
+namespace {
+
+constexpr uint32_t kChannelId = 42;
+constexpr size_t kDefaultMaxBytesToReceive = 16384;
+
+pw::transfer::Client transfer_client(GetSystemRpcClient(),
+                                     kChannelId,
+                                     GetSystemTransferThread(),
+                                     kDefaultMaxBytesToReceive);
+
+}  // namespace
+
+pw::Status ReadMagicBufferSync(pw::ByteSpan sink) {
+  pw::stream::Writer writer(sink);
+
+  struct {
+    pw::sync::ThreadNotification notification;
+    pw::Status status;
+  } transfer_state;
+
+  pw::Result<pw::transfer::Client::Handle> handle = transfer_client.Read(
+      kMagicBufferResourceId, writer, [&transfer_state](pw::Status status) {
+        transfer_state.status = status;
+        transfer_state.notification.release();
+      });
+  if (!handle.ok()) {
+    return handle.status();
+  }
+
+  transfer_state.notification.acquire();
+  return transfer_state.status;
+}
+```
+
+### Transfer handles
+
+`Read()` and `Write()` return a `Handle` object for managing the in-flight transfer:
+
+```cpp
+// Cancel a running transfer.
+handle->Cancel();
+
+// Indicate the total size of a write transfer (enables progress reporting).
+Result<pw::transfer::Client::Handle> handle = client.Write(...);
+if (handle.ok()) {
+  handle->SetTransferSize(kMyResourceSize);
+}
+```
+
+## Client languages
+
+<Tabs>
+  <Tab title="Python">
+
+```python
+import pw_transfer
+
+rpc_client = CustomRpcClient()
+rpcs = rpc_client.channel(1).rpcs
+
+transfer_service = rpcs.pw.transfer.Transfer
+transfer_manager = pw_transfer.Manager(transfer_service)
+
+try:
+  data = transfer_manager.read(3)
+except pw_transfer.Error as err:
+  print('Failed to read:', err.status)
+
+try:
+  transfer_manager.write(2, b'hello, world')
+except pw_transfer.Error as err:
+  print('Failed to write:', err.status)
+```
+
+  </Tab>
+  <Tab title="TypeScript">
+
+```typescript
+import { pw_transfer } from 'pigweedjs';
+const { Manager } = pw_transfer;
+
+const client = new CustomRpcClient();
+const service = client.channel()!.service('pw.transfer.Transfer')!;
+
+const manager = new Manager(service, DEFAULT_TIMEOUT_S);
+
+manager.read(3, (stats: ProgressStats) => {
+  console.log(`Progress Update: ${stats}`);
+}).then((data: Uint8Array) => {
+  console.log(`Completed read: ${data}`);
+}).catch(error => {
+  console.log(`Failed to read: ${error.status}`);
+});
+
+manager.write(2, textEncoder.encode('hello world'))
+  .catch(error => {
+    console.log(`Failed to write: ${error.status}`);
+  });
+```
+
+  </Tab>
+  <Tab title="Java">
+
+```java
+import dev.pigweed.pw_transfer.TransferClient;
+
+TransferClient client = new TransferClient(
+    transferReadMethodClient,
+    transferWriteMethodClient,
+    TransferTimeoutSettings.builder()
+        .setTimeoutMillis(TRANSFER_TIMEOUT_MS)
+        .setMaxRetries(MAX_RETRIES)
+        .build());
+
+ListenableFuture<byte[]> readTransfer = client.read(123);
+ListenableFuture<Void> writeTransfer = client.write(123, dataToWrite);
+byte[] readData = readTransfer.get();
+writeTransfer.get();
+```
+
+  </Tab>
+</Tabs>
+
+## Protocol overview
+
+<AccordionGroup>
+  <Accordion title="Opening handshake">
+    Transfers begin with a three-way handshake. The client sends a `START` chunk with the resource ID, session ID, and protocol version. The server responds with `START_ACK` confirming the session and protocol version. The client then sends `START_ACK_CONFIRMATION` to complete the handshake before data flows.
+  </Accordion>
+  <Accordion title="Windowed flow control">
+    `pw_transfer` uses a TCP-like congestion control algorithm. The receiver maintains a window of how much data it accepts at a time. Transfers begin in a "slow start" phase where the window doubles on each ACK, then enter "congestion avoidance" after a packet loss is detected.
+  </Accordion>
+  <Accordion title="Transfer completion">
+    Either side can terminate by sending a `COMPLETION` chunk. The terminator waits for a `COMPLETION_ACK` before cleaning up. If no ACK is received, the `COMPLETION` chunk is retransmitted up to a configurable maximum number of times.
+  </Accordion>
+</AccordionGroup>
+
+## Configuration options
+
+Key compile-time configuration macros (all adjustable via build system):
+
+| Macro | Description |
+|---|---|
+| `PW_TRANSFER_DEFAULT_MAX_CLIENT_RETRIES` | Max retries on the client side before failing |
+| `PW_TRANSFER_DEFAULT_MAX_SERVER_RETRIES` | Max retries on the server side (default 0; client drives retries) |
+| `PW_TRANSFER_DEFAULT_CLIENT_TIMEOUT_MS` | Client timeout waiting for a chunk |
+| `PW_TRANSFER_DEFAULT_INITIAL_TIMEOUT_MS` | Timeout for the initial server response (may need to be larger for flash erase) |
+| `PW_TRANSFER_DEFAULT_EXTEND_WINDOW_DIVISOR` | Fraction of window at which receiver extends its window |
+
+<Note>
+  `pw_transfer` requires a seekable stream for reliable transfers. A non-seekable stream may prematurely terminate following a packet drop, since retransmission requires re-reading from an earlier offset.
+</Note>

@@ -1,0 +1,210 @@
+---
+title: "Build system support in Pigweed"
+description: "Compare Pigweed's build system support: Bazel (fully supported), GN (partial, legacy), CMake (partial), and Zephyr (ongoing), with guidance on which to choose."
+---
+
+Building software for embedded devices is complex. Projects typically have custom toolchains, target multiple hardware platforms simultaneously, and require post-processing of build artifacts like signing, token extraction, and size reporting. Pigweed integrates with the build systems that large embedded teams use most, with varying levels of support.
+
+## Choosing a build system
+
+<Warning>
+For all new projects, use Bazel. It is the only build system with full, actively growing support. GN, CMake, and Zephyr remain usable but are not recommended starting points for new work.
+</Warning>
+
+| Build system | Support level | New projects |
+|-------------|---------------|--------------|
+| Bazel | Full | Recommended |
+| GN | Partial | Not recommended (legacy) |
+| CMake | Partial | Not recommended |
+| Zephyr | Partial | Ongoing effort |
+| Make, Buck2, Meson, PlatformIO | None | Not supported |
+
+## Bazel — fully supported
+
+Bazel is Pigweed's recommended build system for all new projects. The Pigweed team actively invests in making Bazel the best build system for embedded development.
+
+### Why Bazel for embedded
+
+- **Hermeticity.** Bazel's strong hermeticity guarantees mean that the same source tree produces byte-for-byte identical outputs regardless of the host environment. This eliminates "works on my machine" build failures.
+- **Multi-platform builds.** Bazel's platform and toolchain system is a first-class fit for embedded projects that build for multiple targets (host simulation, target A, target B) simultaneously.
+- **Bazel Central Registry.** Vendor SDKs and third-party dependencies are increasingly available as Bazel modules. The Raspberry Pi Pico SDK, for example, is directly available from the Bazel Central Registry.
+- **Growing ecosystem.** The Bazel for Embedded ecosystem is thriving, with tooling from both the Pigweed team and the broader community.
+
+### Getting started with Bazel
+
+A full Pigweed Bazel project requires only two commands to build from a fresh clone:
+
+```bash
+git clone <your-repo>
+bazelisk build //...
+```
+
+Declare Pigweed as a dependency in your `MODULE.bazel`:
+
+```python MODULE.bazel
+module(
+    name = "my_embedded_project",
+    version = "0.0.1",
+)
+
+bazel_dep(name = "pigweed", version = "0.0.1")
+bazel_dep(name = "pico-sdk", version = "2.2.0")
+```
+
+### Building for an embedded target
+
+Use the `--platforms` flag to target embedded hardware:
+
+```bash
+# Build for an RP2040-based platform
+bazelisk build //... --platforms=//targets/rp2040
+
+# Run tests on host
+bazelisk test //...
+
+# Run tests on embedded hardware via a custom test runner
+bazelisk test //your:test \
+  --platforms=//targets/rp2040 \
+  --run_under=//tools:flash_and_test
+```
+
+### Configuring facade backends in Bazel
+
+Backends (platform-specific implementations) are selected through Bazel `label_flag` build settings. Group them into named configs in `.bazelrc` for multi-platform projects:
+
+```sh .bazelrc
+# Cortex-M4 embedded configuration
+build:m4 --@pigweed//pw_log:backend=@pigweed//pw_log_string
+build:m4 --@pigweed//pw_log_string:handler_backend=@pigweed//pw_system:log_backend
+build:m4 --@pigweed//pw_sync:mutex_backend=@pigweed//pw_sync_freertos:mutex
+build:m4 --@pigweed//pw_sys_io:backend=//cortex-m4:sys_io
+
+# Host configuration for unit tests
+build:host --@pigweed//pw_log:backend=@pigweed//pw_log_basic
+build:host --@pigweed//pw_sync:mutex_backend=@pigweed//pw_sync_stl:mutex
+```
+
+Build with a specific config:
+
+```bash
+bazelisk build --config=m4 //firmware/...
+bazelisk test --config=host //...
+```
+
+See [facades and backends](/concepts/facades-and-backends) for a deeper explanation of this pattern.
+
+### Platform-conditional dependencies
+
+Use `select()` to vary dependencies by target platform:
+
+```python BUILD.bazel
+cc_library(
+    name = "platform_io",
+    deps = select({
+        "@platforms//cpu:armv7e-m": [":arm_uart_io"],
+        "//conditions:default": [":host_stdio_io"],
+    }),
+)
+```
+
+## GN — partial support (legacy)
+
+GN (Generate Ninja) was Pigweed's primary build system for many years, and upstream Pigweed still has extensive GN support. However, the Pigweed team is investing new work in Bazel, so GN support is expected to decline over time.
+
+GN is appropriate if you have an existing large GN-based project (for example, a Chromium-derived codebase) and want to integrate Pigweed without migrating your build system.
+
+### Basic GN structure
+
+The entry point is a `.gn` file at your project root:
+
+```python .gn
+buildconfig = "//BUILDCONFIG.gn"
+
+default_args = {
+  dir_pw_third_party_nanopb = "//third_party/nanopb-0.4.2"
+}
+```
+
+Set backends via build arguments:
+
+```python args.gn
+pw_log_BACKEND = "//pw_log_string"
+pw_sync_MUTEX_BACKEND = "//pw_sync_freertos:mutex"
+```
+
+Build with Ninja:
+
+```bash
+gn gen out
+ninja -C out
+```
+
+## CMake — partial support
+
+CMake support in Pigweed is designed for integrating Pigweed modules into **existing** CMake projects. If your project is already built with CMake and migrating to Bazel is not feasible, Pigweed provides CMake targets for its modules.
+
+Starting new projects with CMake is not recommended—the team cannot offer extensive support, and many Pigweed features are only available or well-tested under Bazel.
+
+### Integrating Pigweed into a CMake project
+
+```cmake CMakeLists.txt
+cmake_minimum_required(VERSION 3.20)
+project(my_embedded_project)
+
+# Set Pigweed backends before including Pigweed
+set(pw_log_BACKEND pw_log_basic CACHE STRING "" FORCE)
+set(pw_sync_MUTEX_BACKEND pw_sync_freertos.mutex CACHE STRING "" FORCE)
+
+add_subdirectory(third_party/pigweed pigweed)
+
+add_executable(my_firmware main.cc)
+target_link_libraries(my_firmware
+    pw_log
+    pw_sync.mutex
+)
+```
+
+## Zephyr — partial support (ongoing)
+
+Zephyr uses a CMake-derived build system with its own module and driver model. There is an ongoing effort to make Pigweed work seamlessly within Zephyr projects, but integration is not yet as smooth as with Bazel.
+
+If you are building a Zephyr-based product, check the Pigweed documentation for the latest status of the Zephyr integration before committing to it as your integration path.
+
+## What a good embedded build system provides
+
+Regardless of which build system you choose, Pigweed is designed to support these embedded-specific build needs:
+
+<AccordionGroup>
+  <Accordion title="Multi-target builds">
+    Embedded projects build for multiple targets simultaneously—at minimum a host target (for tests and simulation) and one or more embedded targets. Pigweed's build integrations support building all targets from a single command.
+  </Accordion>
+  <Accordion title="Custom toolchain configuration">
+    Each embedded target has its own cross-compilation toolchain. Pigweed's Bazel and GN integrations provide a structured way to configure toolchains per target platform.
+  </Accordion>
+  <Accordion title="Post-processing of build artifacts">
+    Embedded builds often require signing, token extraction (for `pw_tokenizer`), ELF section manipulation, and metadata injection. Pigweed provides build actions for these steps across supported build systems.
+  </Accordion>
+  <Accordion title="Host-side unit testing">
+    Many Pigweed modules can be compiled and tested on the host by selecting host-compatible backends. This allows fast, reliable test runs without flashing hardware on every iteration.
+  </Accordion>
+  <Accordion title="Size reporting">
+    Memory is limited on embedded devices. Pigweed's `pw_bloat` module integrates with Bazel and GN to generate and track binary size reports as part of the build.
+  </Accordion>
+</AccordionGroup>
+
+## Related topics
+
+<CardGroup cols={2}>
+  <Card title="Facades and backends" icon="puzzle-piece" href="/concepts/facades-and-backends">
+    Understand how backends are selected and why compile-time selection matters.
+  </Card>
+  <Card title="Hermetic environments" icon="shield-halved" href="/concepts/hermetic-environments">
+    See how Pigweed's Bazel-based environment guarantees consistent builds across machines.
+  </Card>
+  <Card title="Bazel quickstart" icon="rocket" href="/quickstart/bazel">
+    Set up a new Pigweed Bazel project step by step.
+  </Card>
+  <Card title="CMake quickstart" icon="hammer" href="/quickstart/cmake">
+    Integrate Pigweed into an existing CMake project.
+  </Card>
+</CardGroup>

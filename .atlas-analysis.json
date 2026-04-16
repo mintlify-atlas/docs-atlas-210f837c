@@ -1,0 +1,100 @@
+{
+  "projectType": "sdk-library",
+  "projectName": "Pigweed",
+  "projectDescription": "A modular collection of 150+ embedded-targeted C++ libraries and build tooling for large teams developing on 32-bit microcontrollers.",
+  "theme": "aspen",
+  "primaryColor": "#d524e1",
+  "lightColor": "#04ba04",
+  "darkColor": "#628468",
+  "navigation": {
+    "tabs": [
+      {
+        "tab": "Documentation",
+        "groups": [
+          {
+            "group": "Get Started",
+            "pages": [
+              "introduction",
+              "quickstart/bazel",
+              "quickstart/cmake",
+              "quickstart/zephyr"
+            ]
+          },
+          {
+            "group": "Concepts",
+            "pages": [
+              "concepts/overview",
+              "concepts/facades-and-backends",
+              "concepts/build-systems",
+              "concepts/hermetic-environments"
+            ]
+          },
+          {
+            "group": "Key Modules",
+            "pages": [
+              "modules/pw_rpc",
+              "modules/pw_tokenizer",
+              "modules/pw_log",
+              "modules/pw_assert",
+              "modules/pw_status",
+              "modules/pw_kvs",
+              "modules/pw_transfer",
+              "modules/pw_bluetooth"
+            ]
+          },
+          {
+            "group": "Guides",
+            "pages": [
+              "guides/unit-testing",
+              "guides/logging",
+              "guides/host-simulation",
+              "guides/github-actions"
+            ]
+          },
+          {
+            "group": "Contributing & Community",
+            "pages": [
+              "contributing/overview",
+              "contributing/style-guide",
+              "community/faq"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "keyFeatures": [
+    "150+ modular embedded C++ libraries targeting 32-bit MMU-less microcontrollers",
+    "Hermetic, reproducible Bazel-based development environment eliminating toolchain setup pain",
+    "pw_rpc: embedded-friendly RPC system with protobuf-defined services and multi-language clients",
+    "pw_tokenizer: replace printf strings with compact binary tokens to drastically reduce flash usage",
+    "pw_log: structured logging facade with swappable backends including tokenized logging",
+    "pw_kvs: flash-backed key-value store with wear leveling and corruption resilience",
+    "pw_bluetooth_sapphire: production-certified full Bluetooth stack deployed in millions of devices",
+    "Host-side simulation and testing support enabling firmware development without hardware",
+    "Facade/backend pattern enabling hardware-agnostic code with pluggable platform implementations",
+    "Support for Bazel, GN, CMake, and Zephyr build systems"
+  ],
+  "publicApiSurface": [
+    "pw_rpc: RPC service and client framework (C++, Python, TypeScript)",
+    "pw_tokenizer: PW_TOKENIZE_STRING, PW_LOG_TOKENIZED macros + detokenization API",
+    "pw_log: PW_LOG_INFO/WARN/ERROR/DEBUG macros + logging facade",
+    "pw_assert: PW_CHECK, PW_DCHECK, PW_CRASH, PW_ASSERT macros",
+    "pw_status: pw::Status, pw::OkStatus(), pw::Result<T>",
+    "pw_kvs: KeyValueStore class (Get, Put, Delete, Has)",
+    "pw_transfer: transfer::Client, transfer::Manager, transfer::Handler",
+    "pw_sync: Mutex, BinarySemaphore, CountingSemaphore, ThreadNotification",
+    "pw_thread: Thread, ThreadCore, Options interfaces",
+    "pw_chrono: SystemClock, SystemTimer abstractions",
+    "pw_bluetooth: BLE Central/Peripheral APIs and Bluetooth stack facade",
+    "pw_unit_test: GoogleTest-compatible unit testing framework for embedded",
+    "pw_allocator: Allocator interface and block-based implementations",
+    "pw_span: pw::span<T> (C++20 std::span backport)",
+    "pw_result: pw::Result<T> (similar to absl::StatusOr)",
+    "pw_string: pw::StringBuffer, pw::StringBuilder, pw::string utilities",
+    "pw_containers: pw::Vector, pw::FlatMap, pw::IntrusiveList, pw::Queue",
+    "pw_hdlc: HDLC framing encoder/decoder for serial transports",
+    "pw_console: Interactive REPL and log viewer for device communication",
+    "pw_env_setup: Hermetic environment bootstrap and toolchain management"
+  ]
+}

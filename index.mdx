@@ -1,97 +1,79 @@
 ---
-title: "Introduction"
-description: "Welcome to the new home for your documentation"
+title: "Pigweed: Modern Embedded Development Platform"
+description: "Pigweed is an open source collection of 150+ embedded-targeted C++ libraries and tooling for large teams building on 32-bit microcontrollers."
 ---
 
-## Setting up
+Pigweed is a modular platform for embedded development, built by Google and battle-tested in millions of consumer devices—from Pixel phones to Nest thermostats to satellites. It provides a comprehensive suite of C++ libraries ("modules"), a hermetic Bazel-based build environment, and host-side simulation tools that let large embedded teams ship world-class products faster and more reliably.
 
-Get your documentation site up and running in minutes.
-
-<Card
-  title="Start here"
-  icon="rocket"
-  href="/quickstart"
-  horizontal
->
-  Follow our three step quickstart guide.
-</Card>
-
-## Make it yours
-
-Design a docs site that looks great and empowers your users.
-
-<Columns cols={2}>
-  <Card
-    title="Edit locally"
-    icon="pen-to-square"
-    href="/development"
-  >
-    Edit your docs locally and preview them in real time.
+<CardGroup cols={2}>
+  <Card title="Quickstart with Bazel" icon="rocket" href="/quickstart/bazel">
+    Set up a new Pigweed project with Bazel in minutes. The recommended path for all new projects.
   </Card>
-  <Card
-    title="Customize your site"
-    icon="palette"
-    href="/essentials/settings"
-  >
-    Customize the design and colors of your site to match your brand.
+  <Card title="What is Pigweed?" icon="book-open" href="/concepts/overview">
+    Understand Pigweed's architecture, target audience, and how modules, facades, and backends fit together.
   </Card>
-    <Card
-    title="Set up navigation"
-    icon="map"
-    href="/essentials/navigation"
-  >
-    Organize your docs to help users find what they need and succeed with your product.
+  <Card title="Key Modules" icon="cubes" href="/modules/pw_rpc">
+    Explore pw_rpc, pw_tokenizer, pw_log, pw_assert, pw_kvs, and other foundational modules.
   </Card>
-  <Card
-    title="API documentation"
-    icon="terminal"
-    href="/api-reference/introduction"
-  >
-    Auto-generate API documentation from OpenAPI specifications.
+  <Card title="Guides" icon="map" href="/guides/unit-testing">
+    Step-by-step guides for unit testing, logging, host simulation, and CI with GitHub Actions.
   </Card>
-</Columns>
+</CardGroup>
 
-## Create beautiful pages
+## What Pigweed provides
 
-Everything you need to create world-class documentation.
+Pigweed is organized around three core pillars that work together to accelerate embedded product development.
 
-<Columns cols={2}>
-  <Card
-    title="Write with MDX"
-    icon="pen-fancy"
-    href="/essentials/markdown"
-  >
-    Use MDX to style your docs pages.
+<CardGroup cols={3}>
+  <Card title="150+ Libraries" icon="layer-group" href="/concepts/overview">
+    Hardware-agnostic C++ modules for logging, RPC, storage, Bluetooth, synchronization, and more.
   </Card>
-  <Card
-    title="Code samples"
-    icon="code"
-    href="/essentials/code"
-  >
-    Add sample code to demonstrate how to use your product.
+  <Card title="Hermetic Build Env" icon="shield-halved" href="/concepts/hermetic-environments">
+    Bazel-based environment eliminates "works on my machine" problems and simplifies toolchain setup.
   </Card>
-  <Card
-    title="Images"
-    icon="image"
-    href="/essentials/images"
-  >
-    Display images and other media.
+  <Card title="Host Simulation" icon="desktop" href="/guides/host-simulation">
+    Develop and test firmware on your development host before hardware is available.
   </Card>
-  <Card
-    title="Reusable snippets"
-    icon="recycle"
-    href="/essentials/reusable-snippets"
-  >
-    Write once and reuse across your docs.
-  </Card>
-</Columns>
+</CardGroup>
 
-## Need inspiration?
+## Start building
 
-<Card
-  title="See complete examples"
-  icon="stars"
-  href="https://mintlify.com/customers"
->
-  Browse our showcase of exceptional documentation sites.
-</Card>
+<Steps>
+  <Step title="Set up your workstation">
+    Install prerequisites for your operating system. Pigweed supports Linux, macOS, and Windows. See the [Bazel quickstart](/quickstart/bazel) for full instructions.
+  </Step>
+  <Step title="Clone the Sense example project">
+    Fork the [Sense repo](https://cs.opensource.google/pigweed/showcase/sense) — Pigweed's reference project — and explore a complete, working Pigweed integration.
+
+    ```bash
+    git clone https://pigweed.googlesource.com/pigweed/showcase/sense
+    cd sense
+    bazelisk build //...
+    ```
+  </Step>
+  <Step title="Add Pigweed to your existing project">
+    Integrate Pigweed into an existing Bazel project by adding it as a Bazel module dependency. See the [Bazel integration guide](/quickstart/bazel) for details.
+  </Step>
+  <Step title="Explore modules">
+    Browse [key modules](/modules/pw_rpc) to find the libraries that fit your needs. Every module is independently adoptable—use as much or as little as your project requires.
+  </Step>
+</Steps>
+
+## Who uses Pigweed?
+
+Pigweed has shipped in millions of devices: Google's Pixel and Nest product lines, [SpinLaunch satellites](https://www.spinlaunch.com/), and [Zipline autonomous aerial drones](https://www.flyzipline.com/). It is designed for large embedded development teams that need to move fast without sacrificing reliability or code quality.
+
+<CardGroup cols={2}>
+  <Card title="Integrating with Bazel" icon="cube" href="/quickstart/bazel">
+    Add Pigweed as a Bazel module and start using libraries immediately.
+  </Card>
+  <Card title="Integrating with CMake" icon="hammer" href="/quickstart/cmake">
+    Add Pigweed to an existing CMake project and configure backends.
+  </Card>
+  <Card title="Facade & Backend pattern" icon="puzzle-piece" href="/concepts/facades-and-backends">
+    Understand how Pigweed achieves hardware abstraction without sacrificing performance.
+  </Card>
+  <Card title="Community & Contributing" icon="users" href="/contributing/overview">
+    Join the Pigweed Discord, file bugs, and contribute upstream modules.
+  </Card>
+</CardGroup>

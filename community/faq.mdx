@@ -1,0 +1,133 @@
+---
+title: "Frequently asked questions about Pigweed"
+description: "Answers to common questions about using Pigweed: hardware support, RTOS compatibility, C++ version, facades, backends, module adoption, and reporting bugs."
+---
+
+These are the most common questions from developers evaluating or adopting Pigweed. If your question isn't answered here, ask in the [Discord community](https://discord.gg/M9NSeTA) or file an issue in the [issue tracker](https://pwbug.dev).
+
+<AccordionGroup>
+
+  <Accordion title="Is Pigweed only for Google hardware?">
+    No. Pigweed is hardware-agnostic and designed to work across a wide range of 32-bit microcontrollers. Google builds it for use in Pixel phones, Nest thermostats, and other products, but the libraries and tooling are general-purpose. Pigweed has been adopted by teams building satellites, autonomous drones, and consumer electronics unrelated to Google. Any project targeting a microcontroller with a C++17-capable toolchain can use Pigweed.
+  </Accordion>
+
+  <Accordion title="Can hobbyists use Pigweed?">
+    Yes. Pigweed is open source under the Apache 2.0 license and is free to use in hobby and personal projects. The learning curve can be steep because Pigweed is optimized for large teams with complex build systems, but individual modules like `pw_tokenizer`, `pw_log`, or `pw_ring_buffer` can be adopted in isolation and integrated into any existing project.
+  </Accordion>
+
+  <Accordion title="What C++ version does Pigweed require?">
+    Pigweed upstream code must compile with `-std=c++17` in both Clang and GCC. C++20 or newer language features may be used in specific libraries (for example, `pw_async2` uses C++20 coroutines) as long as the core code continues to compile under C++17. Projects that consume Pigweed are not restricted to C++17 and can use any standard their toolchain supports.
+  </Accordion>
+
+  <Accordion title="Is Pigweed a framework?">
+    Pigweed has three core components, and whether they count as a "framework" depends on which part you are asking about:
+
+    1. **Environment setup system** (bootstrap and activate): Not a framework. It downloads compilers and sets up a Python virtual environment. What you do with the environment is up to you.
+    2. **GN-based build and test system**: Essentially yes—it is the most framework-like part of Pigweed, since you build your code using Pigweed's GN primitives. However, it is entirely optional.
+    3. **Individual C++ modules**: Not a framework. They are libraries you can independently bring into your project and use like any other C++ library.
+
+    The key point is that each component is optional. You can use Pigweed modules without the build system, and you can use the build system without all of the modules.
+  </Accordion>
+
+  <Accordion title="Can I use only some Pigweed modules?">
+    Yes. This is one of Pigweed's core design goals. You can submodule or copy individual modules into your project and use them like any other C++ library. You will need to carry along the transitive dependencies of any module you use—inspect its build files to find them.
+
+    For CMake projects, you can import Pigweed directly using CMake's external project system. For Bazel projects, add Pigweed as a Bazel module in your `MODULE.bazel` file and depend on only the targets you need.
+  </Accordion>
+
+  <Accordion title="What is the difference between upstream Pigweed and a client project?">
+    **Upstream Pigweed** is the open source repository at `pigweed.googlesource.com/pigweed/pigweed`. It contains hardware-agnostic libraries and tooling intended to be reused across many projects. Upstream modules must support all three primary build systems (Bazel, GN, CMake), include tests and documentation, and follow the Pigweed style guide.
+
+    A **client project** (also called a downstream project) uses Pigweed as a dependency. Client projects choose their own backends for Pigweed facades (for example, selecting a specific `pw_log` backend), define their own build targets, and are not subject to Pigweed's upstream code review standards. Most teams use Pigweed by creating a client project that imports Pigweed as a Bazel module or Git submodule.
+  </Accordion>
+
+  <Accordion title="What is a facade? What is a backend?">
+    A **facade** is an abstraction boundary in the build system that allows a dependency to be swapped at compile time. Facades are similar in concept to virtual interfaces, but the implementation is selected by the build system rather than at runtime—this means zero overhead at runtime and no virtual dispatch.
+
+    A **backend** is a concrete implementation of a facade. Each facade may only have one backend per toolchain compilation. For example, `pw_log` is a facade that defines the logging API. Your project selects a backend such as `pw_log_basic` (writes to UART) or `pw_log_tokenized` (uses `pw_tokenizer` for compact binary logs).
+
+    Facades are used when:
+    - The feature is low-level and platform-specific (e.g., `pw_cpu_exception`).
+    - The feature requires a macro or non-virtual function interface (e.g., `pw_log`, `pw_assert`).
+    - A virtual interface or callback would be too costly for highly leveraged code (e.g., `pw_tokenizer`).
+
+    ```python
+    # Selecting a pw_log backend in Bazel
+    # --@pigweed//pw_log:backend=//my_project:my_log_backend
+    ```
+  </Accordion>
+
+  <Accordion title="What is the difference between pw_log_tokenized and pw_log_basic?">
+    Both are backends for the `pw_log` facade, but they serve different purposes:
+
+    - **`pw_log_basic`** formats log messages as human-readable strings and writes them to a character output (typically a UART). It is easy to set up and good for initial bringup, but each log statement includes the full string in the binary and costs significant flash and runtime.
+
+    - **`pw_log_tokenized`** uses `pw_tokenizer` to replace log format strings with compact integer tokens at compile time. The device transmits only the token and arguments; a host-side tool decodes the token back into a readable message. This dramatically reduces binary size and transmission bandwidth at the cost of a more complex decode pipeline.
+
+    For production firmware on flash-constrained devices, `pw_log_tokenized` is the recommended approach. For quick debugging or host simulation, `pw_log_basic` is simpler to get started with.
+  </Accordion>
+
+  <Accordion title="Can I use Pigweed with FreeRTOS, Zephyr, ThreadX, or embOS?">
+    Yes. Pigweed's synchronization and threading modules (`pw_sync`, `pw_thread`) are designed with an RTOS-agnostic facade. Backends exist for:
+
+    - **FreeRTOS**: `pw_sync_freertos`, `pw_thread_freertos`
+    - **ThreadX / Azure RTOS**: `pw_sync_threadx`, `pw_thread_threadx`
+    - **embOS**: `pw_sync_embos`, `pw_thread_embos`
+    - **STL (host / Zephyr)**: `pw_sync_stl`, `pw_thread_stl`
+
+    For Zephyr, Pigweed modules can be used individually by adding them as Zephyr modules. Community members have also integrated Pigweed into Zephyr-based projects. Check the [Discord](https://discord.gg/M9NSeTA) for the latest community integrations, as RTOS backend support evolves frequently.
+  </Accordion>
+
+  <Accordion title="What development host platforms are supported?">
+    | Platform | Support level |
+    |---|---|
+    | Linux on x86-64 | Fully supported; most recent distributions work |
+    | macOS on arm64 | Support in progress; file bugs for any issues |
+    | macOS on x86-64 | Not actively maintained |
+    | Windows 10 on x86-64 | Native Windows only; WSL1 and WSL2 are not supported |
+    | Docker on x86-64 | Containers based on Ubuntu 18.04 and newer |
+
+    ChromeOS can run host-target builds through the Linux shell, but USB access limitations prevent flashing real hardware.
+  </Accordion>
+
+  <Accordion title="How do I report a bug?">
+    File a bug in the Pigweed issue tracker at [pwbug.dev](https://pwbug.dev). You can also leave a comment on an existing issue if your bug is related to one already filed.
+
+    When filing a bug, include:
+    - The Pigweed module or component affected
+    - Your host OS and version
+    - Your build system (Bazel, GN, or CMake) and version
+    - A minimal reproduction case if possible
+    - The full error output
+
+    For questions that are not clearly bugs, ask in the [Discord community](https://discord.gg/M9NSeTA) first—the team and community can often help resolve issues quickly.
+  </Accordion>
+
+  <Accordion title="Why doesn't Pigweed allow shell scripting?">
+    Pigweed supports Linux, macOS, and Windows. The native shells on these platforms differ, and "compatible" shells often have subtle behavioral differences. Pigweed uses Python in place of shell scripting wherever practical. Changes to Pigweed that include shell scripting are likely to be rejected.
+
+    Projects that use Pigweed may use shell scripts in their own code. Pigweed includes support for [Shellcheck](https://www.shellcheck.net/) during presubmit checks, which is automatically enabled when `shellcheck` is found in the path.
+  </Accordion>
+
+  <Accordion title="Why is the project called Pigweed?">
+    Pigweed, also known as amaranth, is a nutritious grain and leafy salad green that is also a rapidly growing weed. The name reflects how the Pigweed team imagined teams would adopt the project: a team starts using one module that catches their eye, and after that goes well, they quickly start using more—growth that is fast and natural, like a weed.
+  </Accordion>
+
+</AccordionGroup>
+
+## Still have questions?
+
+<CardGroup cols={2}>
+  <Card title="Discord" icon="discord" href="https://discord.gg/M9NSeTA">
+    Ask the team and community in real time.
+  </Card>
+  <Card title="Issue tracker" icon="bug" href="https://pwbug.dev">
+    File a bug or browse existing issues.
+  </Card>
+  <Card title="Contributing guide" icon="code-pull-request" href="/contributing/overview">
+    Learn how to contribute code or a new module to upstream Pigweed.
+  </Card>
+  <Card title="Concepts overview" icon="book-open" href="/concepts/overview">
+    Understand facades, backends, and Pigweed's module architecture.
+  </Card>
+</CardGroup>

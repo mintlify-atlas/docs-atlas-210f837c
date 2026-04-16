@@ -1,0 +1,133 @@
+---
+title: "Pigweed platform overview"
+description: "Understand what Pigweed is, who it is for, its three core pillars, and how to start a new project from forking Sense to setting up device builds."
+---
+
+Pigweed is a modular platform for embedded development. "Modular" means you can adopt only the parts you need—use a single library, the full build environment, or anything in between. It was built by Google and battle-tested in millions of consumer devices, from Pixel phones and Nest thermostats to satellites and autonomous drones.
+
+## Who Pigweed is for
+
+Pigweed's mission is to help **large embedded development teams** create world-class products by increasing team velocity, project sustainability, and product robustness. Teams of 50–200 engineers working on resource-constrained 32-bit microcontrollers are the primary audience.
+
+Hobbyist projects are welcome to adopt Pigweed, but many hobbyists find Pigweed too complex for their needs. Large teams, on the other hand, understand that this complexity is what it takes to ship at scale.
+
+<Note>
+In this documentation, a **client** refers to a team that uses Pigweed in one or more of their projects.
+</Note>
+
+## The three pillars of Pigweed
+
+<CardGroup cols={3}>
+  <Card title="Embedded libraries" icon="layer-group" href="/modules/pw_rpc">
+    150+ hardware-agnostic C++ modules covering logging, RPC, storage, synchronization, Bluetooth, and more. Heavily optimized for resource-constrained hardware and deployed in extreme, high-stakes environments.
+  </Card>
+  <Card title="Build system integration" icon="hammer" href="/concepts/build-systems">
+    Deep integration with Bazel (recommended), plus partial support for GN, CMake, and Zephyr. Simplifies cross-compilation toolchain setup for multi-target embedded projects.
+  </Card>
+  <Card title="Hermetic dev environment" icon="shield-halved" href="/concepts/hermetic-environments">
+    A Bazel-based development environment that eliminates the "works on my machine" problem and dramatically reduces new teammate onboarding time.
+  </Card>
+</CardGroup>
+
+## Typical new project journey
+
+The following steps describe how most teams start a new project with Pigweed using Bazel.
+
+<Steps>
+  <Step title="Fork the Sense repo">
+    [Sense](https://cs.opensource.google/pigweed/showcase/sense) is Pigweed's reference project—a working example of an extensive Pigweed integration for the Raspberry Pi Pico. Fork it, then remove any parts you don't need. It provides a solid starting point rather than building from scratch.
+  </Step>
+  <Step title="Create Bazel files for vendor SDKs">
+    Add Bazel support for your vendor SDK. Some SDKs already have Bazel support in the ecosystem—for example, the Raspberry Pi C/C++ SDK directly supports Bazel and is available from the Bazel Central Registry. For other SDKs, you may need to create `BUILD.bazel` files or package the SDK as a Bazel module.
+
+    ```python
+    # MODULE.bazel — pulling in the Raspberry Pi Pico SDK
+    bazel_dep(name = "pico-sdk", version = "2.2.0")
+    ```
+
+    Check the [Bazel Central Registry](https://registry.bazel.build/) before writing your own module—someone may have already published one.
+  </Step>
+  <Step title="Create Pigweed wrappers around vendor SDKs">
+    Create Pigweed wrappers that invoke your vendor SDK. Most Pigweed module interfaces are hardware-agnostic; the vendor-specific implementation lives in a separate backend module. For example, `pw_spi` defines the hardware-agnostic SPI API, and `pw_spi_rp2040` implements it for the RP2040.
+
+    If an implementation already exists in upstream Pigweed, use it directly. Otherwise, implement your own and consider contributing it back to benefit the broader community.
+  </Step>
+  <Step title="Set up device builds">
+    Configure toolchains and Bazel platforms so your project can be built and flashed onto your target hardware. The cross-compilation toolchain is typically set up as a [Bazel platform](https://bazel.build/extending/platforms).
+
+    ```bash
+    # Build for the RP2040 platform
+    bazelisk build //... --platforms=//targets/rp2040
+    ```
+  </Step>
+</Steps>
+
+## Supported technologies
+
+### Build systems
+
+<AccordionGroup>
+  <Accordion title="Bazel — full support (recommended)">
+    Bazel is the recommended build system for all new Pigweed projects. It provides strong hermeticity guarantees, a thriving developer ecosystem, and a growing library of embedded-specific tooling. The Pigweed team actively works to make Bazel the best build system for embedded development.
+
+    Getting started is two commands:
+    ```bash
+    git clone <your-repo>
+    bazelisk build //...
+    ```
+  </Accordion>
+  <Accordion title="GN — partial support (legacy)">
+    Pigweed has extensive GN support because GN was Pigweed's primary build system for many years. Support is expected to decline as the team focuses more on Bazel. GN remains well-supported for existing projects.
+  </Accordion>
+  <Accordion title="CMake — partial support">
+    Pigweed supports integrating modules into existing CMake projects. Starting new projects with CMake is not recommended, and the team cannot offer extensive support for new CMake-based projects.
+  </Accordion>
+  <Accordion title="Zephyr — partial support">
+    Although Zephyr is technically CMake-derived, there is an ongoing effort to make Pigweed work seamlessly within Zephyr projects.
+  </Accordion>
+  <Accordion title="Make, Buck2, Meson, PlatformIO — no support">
+    These build systems are not supported.
+  </Accordion>
+</AccordionGroup>
+
+### Language support
+
+| Language | Support level | Notes |
+|----------|--------------|-------|
+| C++ | Full | Requires C++17. Fully compatible with C++20 and C++23. |
+| Rust | Growing | Incrementally added based on client needs. Expected to grow significantly. |
+| Python | Full | Python 3.10 and 3.11 officially supported. Follows Python's official supported versions. |
+| Assembly | As needed | Supported within C++ build targets. |
+
+### Supported vendor SDKs
+
+The following vendor SDKs have mature, well-tested integration paths with Pigweed:
+
+<CardGroup cols={3}>
+  <Card title="Raspberry Pi Pico" icon="microchip">
+    The RP2040 C/C++ SDK is available as a Bazel module from the Bazel Central Registry and is used in the Sense reference project.
+  </Card>
+  <Card title="MCUXpresso" icon="microchip">
+    NXP's MCUXpresso SDK has Pigweed integration targets in upstream Pigweed.
+  </Card>
+  <Card title="STM32Cube" icon="microchip">
+    STMicroelectronics's STM32Cube has a `BUILD.bazel` target in upstream Pigweed at `third_party/stm32cube/BUILD.bazel`.
+  </Card>
+</CardGroup>
+
+## Next steps
+
+<CardGroup cols={2}>
+  <Card title="Facades and backends" icon="puzzle-piece" href="/concepts/facades-and-backends">
+    Learn how Pigweed achieves hardware abstraction without virtual function overhead.
+  </Card>
+  <Card title="Build system support" icon="hammer" href="/concepts/build-systems">
+    Understand the trade-offs between Bazel, GN, CMake, and Zephyr for your project.
+  </Card>
+  <Card title="Hermetic environments" icon="shield-halved" href="/concepts/hermetic-environments">
+    See how Pigweed eliminates environment inconsistencies across your team.
+  </Card>
+  <Card title="Bazel quickstart" icon="rocket" href="/quickstart/bazel">
+    Set up a new Pigweed project with Bazel in minutes.
+  </Card>
+</CardGroup>

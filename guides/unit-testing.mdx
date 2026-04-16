@@ -1,0 +1,269 @@
+---
+title: "Unit testing embedded firmware with Pigweed"
+description: "Learn how to write and run GoogleTest-compatible unit tests for embedded firmware on both the host and on-device using pw_unit_test."
+---
+
+Pigweed's `pw_unit_test` module provides a GoogleTest-compatible unit testing framework that runs on embedded targets and on the development host. The default backend, `pw_unit_test:light`, is a lightweight subset of GoogleTest that uses embedded-friendly primitives and keeps binary size small. You can also opt into the full upstream GoogleTest backend when you need matchers, death tests, or more detailed failure messages.
+
+## Write a test
+
+Include `pw_unit_test/framework.h` and use the standard `TEST()` macro to define test cases. The framework supports the same `EXPECT_*` and `ASSERT_*` macros you know from GoogleTest.
+
+```cpp
+#include "mylib.h"
+#include "pw_unit_test/framework.h"
+
+namespace {
+
+TEST(MyTestSuite, MyTestCase) {
+  pw::InlineString<32> expected = "(╯°□°)╯︵ ┻━┻";
+  pw::InlineString<32> actual = mylib::flip_table();
+  EXPECT_STREQ(expected.c_str(), actual.c_str());
+}
+
+}  // namespace
+```
+
+### Available assertion macros
+
+`pw_unit_test:light` implements the following macros from the GoogleTest API:
+
+<AccordionGroup>
+  <Accordion title="EXPECT_* macros (non-fatal)">
+    | Macro | Description |
+    |-------|-------------|
+    | `EXPECT_TRUE(expr)` | Passes if `expr` is true |
+    | `EXPECT_FALSE(expr)` | Passes if `expr` is false |
+    | `EXPECT_EQ(lhs, rhs)` | Passes if `lhs == rhs` |
+    | `EXPECT_NE(lhs, rhs)` | Passes if `lhs != rhs` |
+    | `EXPECT_GT(lhs, rhs)` | Passes if `lhs > rhs` |
+    | `EXPECT_GE(lhs, rhs)` | Passes if `lhs >= rhs` |
+    | `EXPECT_LT(lhs, rhs)` | Passes if `lhs < rhs` |
+    | `EXPECT_LE(lhs, rhs)` | Passes if `lhs <= rhs` |
+    | `EXPECT_STREQ(lhs, rhs)` | Passes if C strings are equal |
+    | `EXPECT_STRNE(lhs, rhs)` | Passes if C strings are not equal |
+    | `EXPECT_FLOAT_EQ(lhs, rhs)` | Passes if floats are equal within 4 ULPs |
+    | `EXPECT_DOUBLE_EQ(lhs, rhs)` | Passes if doubles are equal within 4 ULPs |
+    | `EXPECT_NEAR(lhs, rhs, epsilon)` | Passes if `\|lhs - rhs\| <= epsilon` |
+  </Accordion>
+  <Accordion title="ASSERT_* macros (fatal)">
+    All `ASSERT_*` variants mirror the `EXPECT_*` macros above but abort the current test case on failure: `ASSERT_TRUE`, `ASSERT_FALSE`, `ASSERT_EQ`, `ASSERT_NE`, `ASSERT_GT`, `ASSERT_GE`, `ASSERT_LT`, `ASSERT_LE`, `ASSERT_STREQ`, `ASSERT_STRNE`, `ASSERT_FLOAT_EQ`, `ASSERT_DOUBLE_EQ`, `ASSERT_NEAR`.
+  </Accordion>
+</AccordionGroup>
+
+<Note>
+  `pw_unit_test:light` does not support GoogleMock matchers (`EXPECT_THAT`), death tests (`EXPECT_DEATH`), or value-parameterized tests. Use `pw_unit_test:googletest` if you need those features.
+</Note>
+
+### Test fixtures
+
+Use `TEST_F()` with a fixture class to share setup and teardown logic across test cases:
+
+```cpp
+#include "pw_unit_test/framework.h"
+
+class MyFixture : public ::testing::Test {
+ protected:
+  void SetUp() override { /* initialize resources */ }
+  void TearDown() override { /* release resources */ }
+
+  int value_ = 42;
+};
+
+TEST_F(MyFixture, CheckValue) {
+  EXPECT_EQ(value_, 42);
+}
+```
+
+## Set up the build
+
+<Tabs>
+  <Tab title="Bazel">
+    Load the `pw_cc_test` rule and create a target that depends on `@pigweed//pw_unit_test`:
+
+    ```python
+    load("@pigweed//pw_unit_test:pw_cc_test.bzl", "pw_cc_test")
+
+    cc_library(
+        name = "mylib",
+        srcs = ["mylib.cc"],
+        hdrs = ["mylib.h"],
+        includes = ["."],
+        deps = ["@pigweed//pw_string"],
+    )
+
+    pw_cc_test(
+        name = "mylib_test",
+        srcs = ["mylib_test.cc"],
+        deps = [
+            "@pigweed//pw_unit_test",
+            ":mylib",
+        ],
+    )
+    ```
+
+    `pw_cc_test` is a wrapper around Bazel's built-in `cc_test` that provides a default dependency on `@pigweed//pw_unit_test:main`. It accepts all the same arguments as `cc_test`.
+  </Tab>
+  <Tab title="GN">
+    Import `$dir_pw_unit_test/test.gni` and create a `pw_test` rule:
+
+    ```python
+    import("$dir_pw_unit_test/test.gni")
+
+    pw_source_set("mylib") {
+      sources = [ "mylib.cc" ]
+    }
+
+    pw_test("mylib_test") {
+      sources = [ "mylib_test.cc" ]
+      deps = [ ":mylib" ]
+    }
+    ```
+  </Tab>
+</Tabs>
+
+## Run tests on the host
+
+Running tests on the host is the fastest way to iterate. Pigweed's build templates generate a `main()` function automatically so no extra boilerplate is required.
+
+<Tabs>
+  <Tab title="Bazel">
+    ```bash
+    bazel test //src:mylib_test
+    ```
+  </Tab>
+  <Tab title="GN">
+    ```bash
+    ./out/.../mylib_test
+    ```
+  </Tab>
+</Tabs>
+
+Successful output looks like this:
+
+```
+[==========] Running all tests.
+[ RUN      ] Status.Default
+[       OK ] Status.Default
+[ RUN      ] Status.ConstructWithStatusCode
+[       OK ] Status.ConstructWithStatusCode
+[==========] Done running all tests.
+[  PASSED  ] 2 test(s).
+```
+
+## Run tests on-device via RPC
+
+`pw_unit_test` provides an RPC service that runs unit tests on demand and streams results back to the host. This is ideal for automated on-device testing in CI.
+
+<Steps>
+  <Step title="Add the RPC service dependency">
+    In your `BUILD.bazel`, depend on the RPC service target:
+
+    ```python
+    cc_binary(
+        name = "my_firmware",
+        srcs = ["main.cc"],
+        deps = [
+            "@pigweed//pw_unit_test:rpc_service",
+            "@pigweed//pw_rpc",
+            "@pigweed//pw_thread",
+        ],
+    )
+    ```
+  </Step>
+  <Step title="Initialize the unit test thread in firmware">
+    Instantiate a `UnitTestThread` and register its `Service` with your RPC server:
+
+    ```cpp
+    #include "pw_rpc/server.h"
+    #include "pw_thread/thread.h"
+    #include "pw_unit_test/unit_test_service.h"
+
+    pw::rpc::Channel channels[] = {
+        pw::rpc::Channel::Create<1>(&my_output),
+    };
+    pw::rpc::Server server(channels);
+
+    constexpr pw::ThreadAttrs kUnitTestThreadAttrs =
+        pw::ThreadAttrs()
+            .set_name("UnitTestThread")
+            .set_priority(pw::ThreadPriority::Medium())
+            .set_stack_size_bytes(4096);
+    pw::ThreadContextFor<kUnitTestThreadAttrs> unit_test_thread_context;
+
+    pw::unit_test::UnitTestThread unit_test_thread;
+
+    void AppInit() {
+      pw::Thread(pw::GetThreadOptions(unit_test_thread_context), unit_test_thread)
+          .detach();
+      server.RegisterService(unit_test_thread.service());
+    }
+    ```
+  </Step>
+  <Step title="Trigger tests from the host via Python">
+    Use the `pw_unit_test.rpc` Python module to run tests on a connected device:
+
+    ```python
+    import serial
+
+    from pw_hdlc import rpc
+    from pw_unit_test.rpc import run_tests
+
+    PROTO = Path(
+        os.environ['PW_ROOT'],
+        'pw_unit_test/pw_unit_test_proto/unit_test.proto'
+    )
+    serial_device = serial.Serial(device, baud)
+    with rpc.SerialReader(serial_device) as reader:
+        with rpc.HdlcRpcClient(
+            reader, PROTO, rpc.default_channels(serial_device.write)
+        ) as client:
+            run_tests(client.rpcs())
+    ```
+
+    `run_tests()` returns a `TestRecord` dataclass with the full test results and logs them by default.
+  </Step>
+</Steps>
+
+## Create a custom main function
+
+For on-device testing or more complex scenarios, you can write your own `main()` instead of using the generated one.
+
+```cpp
+#include "pw_unit_test/framework.h"
+#include "pw_unit_test/simple_printing_event_handler.h"
+
+void WriteString(std::string_view string, bool newline) {
+  printf("%s", string.data());
+  if (newline) {
+    printf("\n");
+  }
+}
+
+int main() {
+  // Make the binary compatible with pw_unit_test:googletest. Has no effect
+  // when using pw_unit_test:light.
+  testing::InitGoogleTest();
+  // Set up the event handler for pw_unit_test:light.
+  pw::unit_test::SimplePrintingEventHandler handler(WriteString);
+  pw::unit_test::RegisterEventHandler(&handler);
+  return RUN_ALL_TESTS();
+}
+```
+
+<Tip>
+  Pigweed provides ready-made event handlers so you rarely need to write one from scratch. `simple_printing_event_handler` outputs over `pw_sys_io`, and `logging_event_handler` outputs through `pw_log`.
+</Tip>
+
+## Choose a backend
+
+<CardGroup cols={2}>
+  <Card title="pw_unit_test:light (default)" icon="microchip">
+    A lightweight embedded-friendly subset of GoogleTest. Prioritizes small code size and portability. Suitable for most embedded projects.
+  </Card>
+  <Card title="pw_unit_test:googletest" icon="flask">
+    The full upstream GoogleTest library. Enables GoogleMock, matchers, death tests, and richer failure messages. Requires cloning the GoogleTest repository.
+  </Card>
+</CardGroup>
+
+To switch backends in Bazel, set the `@pigweed//pw_unit_test:backend` label flag in your platform definition. To use `pw_unit_test:googletest`, also set `@pigweed//pw_unit_test:main` to `@com_google_googletest//:gtest_main`.

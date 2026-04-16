@@ -1,0 +1,139 @@
+---
+title: "pw_status: standard error codes for Pigweed"
+description: "Zero-overhead pw::Status and pw::Result<T> for error propagation. Matches Google/Abseil/gRPC canonical codes. Use PW_TRY and PW_TRY_ASSIGN for clean handling."
+---
+
+`pw_status` is Pigweed's error propagation primitive, enabling exception-free error handling across C and C++. The primary feature is `pw::Status`, a simple, zero-overhead status object wrapping a canonical error code, and the `PW_TRY` macro for clean error propagation. `pw_status` codes match Google's standard status codes used in Abseil, gRPC, and other Google projects.
+
+## Quick example
+
+```cpp
+#include "pw_status/status.h"
+
+pw::Status ImuEnable() {
+  if (!device_has_imu) {
+    return pw::Status::FailedPrecondition();
+  }
+  PW_TRY(ImuSpiSendEnable());  // Propagates failure on non-OK status.
+  return pw::OkStatus();
+}
+
+void Initialize() {
+  if (auto status = ImuEnable(); status.ok()) {
+    PW_LOG_INFO("Imu initialized successfully");
+  } else {
+    if (status.IsFailedPrecondition()) {
+      PW_LOG_WARN("No IMU present");
+    } else {
+      PW_LOG_ERROR("Unknown error initializing IMU: %d", status.code());
+    }
+  }
+}
+```
+
+## Status codes
+
+| Status | Code | Description |
+|---|---|---|
+| `OK` | 0 | Operation succeeded |
+| `CANCELLED` | 1 | Operation was cancelled, typically by the caller |
+| `UNKNOWN` | 2 | Unknown error occurred. Avoid when possible. |
+| `INVALID_ARGUMENT` | 3 | Argument was malformed; e.g. invalid characters when parsing integer |
+| `DEADLINE_EXCEEDED` | 4 | Deadline passed before operation completed |
+| `NOT_FOUND` | 5 | The requested entity is not found |
+| `ALREADY_EXISTS` | 6 | The entity the caller requested to create already exists |
+| `PERMISSION_DENIED` | 7 | Caller lacks permission to execute action |
+| `RESOURCE_EXHAUSTED` | 8 | Insufficient resources; e.g. buffer too small |
+| `FAILED_PRECONDITION` | 9 | System isn't in the required state |
+| `ABORTED` | 10 | Operation aborted due to concurrency issue or failed transaction |
+| `OUT_OF_RANGE` | 11 | Operation attempted out of range; e.g. seeking past end of file |
+| `UNIMPLEMENTED` | 12 | Operation isn't implemented or supported |
+| `INTERNAL` | 13 | Internal error; system invariants were violated |
+| `UNAVAILABLE` | 14 | Operation can't complete now but may succeed later |
+| `DATA_LOSS` | 15 | Unrecoverable data loss |
+| `UNAUTHENTICATED` | 16 | Caller lacks valid authentication credentials |
+
+## C++ API
+
+```cpp
+#include "pw_status/status.h"
+
+// Constructing status values.
+pw::Status ok = pw::OkStatus();                    // code 0
+pw::Status err = pw::Status::NotFound();           // code 5
+pw::Status err2 = pw::Status::InvalidArgument();   // code 3
+
+// Checking status.
+if (ok.ok()) { /* success */ }
+if (err.IsNotFound()) { /* handle not found */ }
+const char* name = err.str();  // "NOT_FOUND"
+
+// Update: sets to 'other' only if currently OK.
+pw::Status combined;
+combined.Update(first_operation());
+combined.Update(second_operation());
+```
+
+## C API
+
+```c
+#include "pw_status/status.h"
+
+pw_Status status = DoMoreThings();
+if (status == PW_STATUS_OK) {
+  // success
+}
+const char* name = pw_StatusString(status);
+```
+
+## pw::Result&lt;T&gt;
+
+`pw::Result<T>` combines a `pw::Status` with an optional value. It holds either an OK status with a value, or a non-OK status with no value.
+
+```cpp
+#include "pw_status/result.h"
+
+pw::Result<int> ReadSensorValue() {
+  if (!sensor_ready) {
+    return pw::Status::Unavailable();
+  }
+  return 42;  // Implicitly constructs an OK Result<int>.
+}
+
+void UseSensor() {
+  pw::Result<int> result = ReadSensorValue();
+  if (!result.ok()) {
+    PW_LOG_ERROR("Sensor read failed: %s", result.status().str());
+    return;
+  }
+  int value = result.value();  // Safe because result.ok() is true.
+  PW_LOG_INFO("Sensor value: %d", value);
+}
+```
+
+## PW_TRY and PW_TRY_ASSIGN
+
+`PW_TRY` returns early from a function when a `pw::Status` is not OK. `PW_TRY_ASSIGN` does the same but also unwraps a `pw::Result<T>` into a named variable.
+
+```cpp
+#include "pw_status/try.h"
+
+pw::Status ComplexOperation() {
+  // Returns early if FirstStep() is not OK.
+  PW_TRY(FirstStep());
+
+  // Returns early if GetValue() is not OK; otherwise assigns to 'value'.
+  PW_TRY_ASSIGN(int value, GetValue());
+
+  PW_LOG_INFO("Got value: %d", value);
+  return pw::OkStatus();
+}
+```
+
+<Tip>
+  Use `PW_CHECK_OK(status)` from `pw_assert` when a non-OK status is a programming error and should crash. Use `PW_TRY` when a non-OK status is a valid runtime condition that the caller should handle.
+</Tip>
+
+## Language support
+
+`pw_status` provides implementations in C, C++, Rust, TypeScript, Java, and Python. The C++ `pw::Status` and C `pw_Status` enum interconvert implicitly, so C and C++ APIs can be mixed cleanly.

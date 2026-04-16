@@ -1,0 +1,270 @@
+---
+title: "Set up GitHub Actions CI for Pigweed projects"
+description: "Configure GitHub Actions presubmit and postsubmit workflows to build, test, and lint your Bazel-based Pigweed project on every pull request and push."
+---
+
+Continuous integration is essential for catching regressions early in embedded firmware projects. Because Pigweed projects use Bazel, setting up GitHub Actions CI is straightforward: checkout the code, install Bazel via `bazel-contrib/setup-bazel`, then run `bazelisk build` and `bazelisk test`. This guide walks through setting up presubmit checks, postsubmit builds, and a linter workflow using `pw_presubmit`.
+
+## Prerequisites
+
+- A Bazel-based Pigweed project hosted on GitHub
+- A `.bazelversion` file in the repository root specifying the Bazel version to use
+- GitHub Actions enabled for your repository (Settings → Actions → General)
+
+<Note>
+  Pigweed recommends always invoking Bazel through `bazelisk` rather than `bazel` directly. `bazelisk` reads `.bazelversion` and guarantees the correct Bazel version is used, regardless of what is installed on the runner.
+</Note>
+
+## Create a .bazelversion file
+
+If your project does not already have one, add a `.bazelversion` file at the repository root:
+
+```
+7.4.1
+```
+
+`bazel-contrib/setup-bazel` reads this file to download and cache the correct Bazel version on each runner.
+
+## Create a presubmit workflow
+
+A presubmit workflow runs on every pull request, verifying that the code builds and all tests pass before merging.
+
+<Steps>
+  <Step title="Create the workflow file">
+    Create `.github/workflows/presubmit.yaml` at the root of your repository. The path must be `.github/workflows/` but the filename can be anything.
+  </Step>
+  <Step title="Add the workflow YAML">
+    ```yaml
+    name: presubmit
+    run-name: presubmit run triggered by ${{ github.actor }}
+
+    on:
+      pull_request:
+        types: [opened, synchronize, reopened]
+
+    jobs:
+      bazel-build-test:
+        runs-on: ubuntu-latest
+        steps:
+          - name: Checkout
+            # Check out this repo's code.
+            # https://github.com/actions/checkout
+            uses: actions/checkout@v4
+            with:
+              fetch-depth: 0
+              submodules: recursive
+          - name: Get Bazel
+            # Install Bazel.
+            # https://github.com/bazel-contrib/setup-bazel
+            uses: bazel-contrib/setup-bazel@0.8.1
+            with:
+              # Avoid downloading Bazel every time.
+              bazelisk-cache: true
+              # Store build cache per workflow.
+              disk-cache: ${{ github.workflow }}
+              # Share repository cache between workflows.
+              repository-cache: true
+          - name: Bazel Build
+            # Always use bazelisk rather than bazel to
+            # guarantee that the correct version of Bazel
+            # (sourced from .bazelversion) is used.
+            run: bazelisk build ...
+          - name: Bazel Test
+            run: bazelisk test ...
+    ```
+  </Step>
+  <Step title="Commit the file">
+    Commit `.github/workflows/presubmit.yaml` and push. The Action will run automatically on any subsequent pull request.
+  </Step>
+</Steps>
+
+## Create a postsubmit workflow
+
+A postsubmit workflow runs after a pull request is merged. The setup is nearly identical to the presubmit workflow — only the `on` trigger changes.
+
+```yaml
+name: postsubmit
+run-name: postsubmit run
+
+on:
+  push
+
+jobs:
+  bazel-build-test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        # Check out this repo's code.
+        # https://github.com/actions/checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          submodules: recursive
+      - name: Get Bazel
+        # Install Bazel.
+        # https://github.com/bazel-contrib/setup-bazel
+        uses: bazel-contrib/setup-bazel@0.8.1
+        with:
+          # Avoid downloading Bazel every time.
+          bazelisk-cache: true
+          # Store build cache per workflow.
+          disk-cache: ${{ github.workflow }}
+          # Share repository cache between workflows.
+          repository-cache: true
+      - name: Bazel Build
+        # Always use bazelisk rather than bazel to
+        # guarantee that the correct version of Bazel
+        # (sourced from .bazelversion) is used.
+        run: bazelisk build ...
+      - name: Bazel Test
+        run: bazelisk test ...
+```
+
+Save this as `.github/workflows/postsubmit.yaml`.
+
+## Create a linter workflow with pw_presubmit
+
+Pigweed's `pw_presubmit` module provides a framework for running lint and format checks. The following workflow uses `pw_env_setup` to bootstrap the Pigweed environment and then runs `pw presubmit`:
+
+```yaml
+name: lintformat
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+jobs:
+  bazel-build-test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          submodules: recursive
+      - name: Bootstrap
+        # When run locally, bootstrap.sh has checks to ensure that
+        # it's sourced (source bootstrap.sh) rather than executed
+        # directly. run.sh gets around this.
+        run: pw_env_setup/run.sh bootstrap.sh
+      - name: lintformat
+        run: pw presubmit --program lintformat --keep-going
+```
+
+<Note>
+  When `pw_env_setup` runs inside a GitHub Actions environment, it detects the CI context and writes environment variables in a format that GitHub Actions understands, making them available to all subsequent steps automatically.
+</Note>
+
+## Cache Bazel artifacts
+
+The `bazel-contrib/setup-bazel` action handles caching automatically when you set its cache options. Here is what each option does:
+
+| Option | What it caches |
+|--------|----------------|
+| `bazelisk-cache: true` | The Bazel binary itself, avoiding a download on each run |
+| `disk-cache: ${{ github.workflow }}` | Build artifacts, scoped per workflow so workflows don't interfere |
+| `repository-cache: true` | External repository downloads, shared across all workflows in the repo |
+
+These three options together dramatically reduce CI run times after the first build.
+
+## Run specific test targets
+
+To run only a subset of tests rather than `//...`, pass explicit target patterns to `bazelisk test`:
+
+```yaml
+- name: Bazel Test
+  run: |
+    bazelisk test //src/...
+    bazelisk test //lib/...:all
+```
+
+Use `--test_output=errors` to show only failed test output and keep logs clean:
+
+```yaml
+- name: Bazel Test
+  run: bazelisk test --test_output=errors //...
+```
+
+## Add a build status badge
+
+Add a status badge to your `README.md` to show the current build state. Replace `YOUR_ORG`, `YOUR_REPO`, and `presubmit` with your details:
+
+```markdown
+![presubmit](https://github.com/YOUR_ORG/YOUR_REPO/actions/workflows/presubmit.yaml/badge.svg)
+```
+
+## Example: complete CI setup
+
+A typical Pigweed project ends up with three workflow files:
+
+<CodeGroup>
+
+```yaml .github/workflows/presubmit.yaml
+name: presubmit
+run-name: presubmit run triggered by ${{ github.actor }}
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+jobs:
+  bazel-build-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          submodules: recursive
+      - uses: bazel-contrib/setup-bazel@0.8.1
+        with:
+          bazelisk-cache: true
+          disk-cache: ${{ github.workflow }}
+          repository-cache: true
+      - run: bazelisk build ...
+      - run: bazelisk test ...
+```
+
+```yaml .github/workflows/postsubmit.yaml
+name: postsubmit
+run-name: postsubmit run
+
+on:
+  push
+
+jobs:
+  bazel-build-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          submodules: recursive
+      - uses: bazel-contrib/setup-bazel@0.8.1
+        with:
+          bazelisk-cache: true
+          disk-cache: ${{ github.workflow }}
+          repository-cache: true
+      - run: bazelisk build ...
+      - run: bazelisk test ...
+```
+
+```yaml .github/workflows/lintformat.yaml
+name: lintformat
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+jobs:
+  bazel-build-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          submodules: recursive
+      - run: pw_env_setup/run.sh bootstrap.sh
+      - run: pw presubmit --program lintformat --keep-going
+```
+
+</CodeGroup>

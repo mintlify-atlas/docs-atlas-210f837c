@@ -1,0 +1,210 @@
+---
+title: "Hermetic development environments"
+description: "Learn how Pigweed's pw_env_setup and Bazel hermeticity eliminate environment inconsistencies, speed up onboarding, and produce reproducible embedded builds."
+---
+
+A classic problem in embedded development is the time it takes to go from a fresh `git clone` to a binary running on a device. Non-trivial embedded projects require an entire suite of tools: a cross-compiler for the target device, a compiler for the host, build systems, a code formatter, a debugger, a known Python version with specific packages, and more. When each team member installs these differently, you get the "works on my machine" problem—builds succeed for one person and fail for another.
+
+Pigweed solves this with two complementary mechanisms: **Bazel hermeticity** for projects using Bazel, and **`pw_env_setup`** for projects using GN, CMake, or mixed environments.
+
+## The "works on my machine" problem
+
+Without hermetic tooling, a new team member must:
+
+1. Read a setup doc (usually out of date).
+2. Install the right compiler version—which may conflict with another project's compiler.
+3. Install Python packages globally, risking version conflicts.
+4. Install build tools and debug tools, each with its own installer and versioning.
+5. Debug failures that are environment-specific and hard to reproduce.
+
+This process can take days. And even after setup, builds may still differ between machines because tool versions drift over time.
+
+## Bazel hermeticity (recommended)
+
+For projects using Bazel, hermeticity is a first-class guarantee. Bazel downloads and manages all toolchains and dependencies declared in your `MODULE.bazel`—nothing is read from the host system's `PATH` or installed tools.
+
+### What Bazel hermeticity means in practice
+
+- The same source tree, on any machine running any supported OS, produces identical outputs.
+- Toolchains (compilers, linkers, SDKs) are downloaded and pinned by Bazel. You do not install them manually.
+- Dependencies are fetched from the Bazel Central Registry or other declared sources, at exact versions.
+- Onboarding a new team member is two commands:
+
+```bash
+git clone <your-repo>
+bazelisk build //...
+```
+
+Bazelisk (the Bazel launcher) automatically downloads the correct version of Bazel itself. The rest of the toolchain follows from there.
+
+### Toolchain management in Bazel
+
+Toolchains are declared as Bazel modules or CIPD repository rules. For example, pulling in QEMU for embedded testing:
+
+```python MODULE.bazel
+cipd_repository = use_repo_rule(
+    "//pw_env_setup/bazel/cipd_setup:cipd_rules.bzl",
+    "cipd_repository",
+)
+
+cipd_repository(
+    name = "qemu",
+    build_file = "//third_party/qemu:qemu.BUILD",
+    path = "fuchsia/third_party/qemu/${platform}",
+    tag = "git_revision:aa90f1161bb17a4863e16ec2f75104cff0752d4e",
+)
+```
+
+CIPD repositories are only downloaded when they are actually used, so adding many toolchains does not slow down developers who do not use them.
+
+### Supported operating systems (Bazel)
+
+| OS | Support level |
+|----|--------------|
+| Linux | Full |
+| macOS | Full |
+| Windows | Partial — more sharp edges than Linux/macOS |
+
+## pw_env_setup (GN, CMake, and mixed projects)
+
+For projects not using Bazel, `pw_env_setup` provides a compromise solution that works on Linux, macOS, and Windows. It uses Chrome's CIPD (Chrome Infrastructure Package Deployment) packaging system to bootstrap a Python installation, which in turn sets up a virtual environment with all required tools.
+
+Tools are installed into your workspace—`pw_env_setup` makes no changes to your system.
+
+### How pw_env_setup works
+
+Users interact with `pw_env_setup` through two shell scripts:
+
+- **`. bootstrap.sh`** — Always pulls down the current versions of CIPD packages and sets up the Python virtual environment. Run this the first time, or after tool version updates.
+- **`. activate.sh`** — Reinitializes a previously configured environment without re-downloading packages. Use this to reactivate the environment in a new shell session.
+
+<Note>
+On Windows, use `bootstrap.bat` and `activate.bat`. For Fish shell users, `bootstrap.fish` and `activate.fish` are also available.
+</Note>
+
+```bash
+# First-time setup or after tool updates
+. bootstrap.sh
+
+# Subsequent shell sessions
+. activate.sh
+
+# Deactivate the environment (POSIX only)
+deactivate
+```
+
+### What pw_env_setup installs
+
+A typical `pw_env_setup` configuration installs:
+
+- A C++ compiler for your target device, and one for the host
+- Build systems (GN, Ninja, CMake, and/or Bazel)
+- `clang-format` for code formatting
+- OpenOCD or other debuggers (Linux and macOS only)
+- A pinned Python version with all required packages in a virtual environment
+- Any project-specific tools declared in CIPD package files
+
+### Configuring pw_env_setup for your project
+
+Projects using Pigweed can source Pigweed's own `bootstrap.sh` to get all of Pigweed's dependencies, or create their own bootstrap script for additional tools.
+
+A minimal project `bootstrap.sh` looks like this:
+
+```bash bootstrap.sh
+# Do not include a "#!" line. This must be sourced, not executed.
+
+PROJ_SETUP_SCRIPT_PATH="$(pwd)/bootstrap.sh"
+export PW_PROJECT_ROOT="$(_python_abspath "$(dirname "$PROJ_SETUP_SCRIPT_PATH")")"
+
+# Source Pigweed's bootstrap utility script.
+. "$PW_PROJECT_ROOT/third_party/pigweed/pw_env_setup/util.sh"
+
+pw_check_root "$PW_ROOT"
+_PW_ACTUAL_ENVIRONMENT_ROOT="$(pw_get_env_root)"
+export _PW_ACTUAL_ENVIRONMENT_ROOT
+SETUP_SH="$_PW_ACTUAL_ENVIRONMENT_ROOT/activate.sh"
+pw_bootstrap --args...
+pw_finalize bootstrap "$SETUP_SH"
+```
+
+To declare additional CIPD packages, create a JSON package file:
+
+```json tools/myproject.json
+{
+  "packages": [
+    {
+      "path": "infra/3pp/tools/go/${platform}",
+      "platforms": [
+        "linux-amd64",
+        "linux-arm64",
+        "mac-amd64",
+        "windows-amd64"
+      ],
+      "tags": [
+        "version:2@1.16.3"
+      ],
+      "version_file": ".versions/go.cipd_version"
+    }
+  ]
+}
+```
+
+Reference it in `pigweed.json`:
+
+```json pigweed.json
+{
+  "pw": {
+    "pw_env_setup": {
+      "cipd_package_files": [
+        "pigweed/pw_env_setup/py/pw_env_setup/cipd_setup/pigweed.json",
+        "tools/myproject.json"
+      ],
+      "virtualenv": {
+        "gn_root": ".",
+        "gn_targets": [":python.install"]
+      }
+    }
+  }
+}
+```
+
+### Python package pinning
+
+To ensure Python packages do not change versions without approval, `pw_env_setup` supports pip constraints files. Pin your packages by running:
+
+```bash
+pw python-packages list path/to/constraints.txt
+```
+
+Then add the constraints file to your project's build configuration. This ensures that every team member and every CI run uses exactly the same Python package versions.
+
+## Benefits for large teams
+
+<CardGroup cols={2}>
+  <Card title="Fast onboarding" icon="bolt">
+    New team members are productive the same day they join. No setup docs to follow, no version mismatches to debug.
+  </Card>
+  <Card title="Consistent builds" icon="check-circle">
+    Every developer and every CI machine produces identical outputs. Build failures are never environment-specific.
+  </Card>
+  <Card title="No system pollution" icon="shield">
+    Tools are installed into the workspace, not the system. Multiple projects with different tool requirements can coexist on the same machine.
+  </Card>
+  <Card title="Reproducible over time" icon="clock">
+    Tool versions are pinned. A build from two years ago can be reproduced today with the same tools.
+  </Card>
+</CardGroup>
+
+## Related topics
+
+<CardGroup cols={2}>
+  <Card title="Platform overview" icon="book-open" href="/concepts/overview">
+    See how the hermetic environment fits into Pigweed's three core pillars.
+  </Card>
+  <Card title="Build system support" icon="hammer" href="/concepts/build-systems">
+    Understand the trade-offs between Bazel hermeticity and pw_env_setup for your build system choice.
+  </Card>
+  <Card title="Bazel quickstart" icon="rocket" href="/quickstart/bazel">
+    Set up a new Pigweed project with full Bazel hermeticity from day one.
+  </Card>
+</CardGroup>

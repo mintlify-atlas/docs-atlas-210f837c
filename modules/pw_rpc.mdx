@@ -1,0 +1,224 @@
+---
+title: "pw_rpc: embedded-friendly RPC framework"
+description: "Define services in .proto files and generate type-safe C++ server and client stubs. Supports unary, streaming, Nanopb, pw_protobuf, Python, and TypeScript."
+---
+
+`pw_rpc` provides an embedded-friendly system for defining and using remote procedure calls (RPCs) over arbitrary serial or packet-oriented transports. Services and their request/response messages are defined in shared protobuf files, and `pw_rpc` generates C++ server stubs and client bindings automatically. It supports several languages, and both Nanopb and `pw_protobuf` code generation in C++.
+
+## Defining a service
+
+Services are declared in `.proto` files using standard proto3 syntax. The following example defines a `Blinky` service with two unary RPCs.
+
+<CodeGroup>
+
+```protobuf blinky.proto
+syntax = "proto3";
+
+package blinky;
+
+import "pw_protobuf_protos/common.proto";
+
+service Blinky {
+  // Toggles the LED on or off.
+  rpc ToggleLed(pw.protobuf.Empty) returns (pw.protobuf.Empty);
+  // Continuously blinks the board LED a specified number of times.
+  rpc Blink(BlinkRequest) returns (pw.protobuf.Empty);
+}
+
+message BlinkRequest {
+  // The interval at which to blink the LED, in milliseconds.
+  uint32 interval_ms = 1;
+  // The number of times to blink the LED.
+  optional uint32 blink_count = 2;
+}
+```
+
+```cpp main.cc
+#include "pw_rpc/examples/blinky.rpc.pb.h"
+#include "pw_system/rpc_server.h"
+
+namespace blinky {
+
+class BlinkyService final
+    : public blinky::pw_rpc::nanopb::Blinky::Service<BlinkyService> {
+ public:
+  pw::Status ToggleLed(const pw_protobuf_Empty&, pw_protobuf_Empty&) {
+    // Turn the LED off if it's currently on and vice versa
+    return pw::OkStatus();
+  }
+
+  pw::Status Blink(const blinky_BlinkRequest& request, pw_protobuf_Empty&) {
+    if (request.blink_count == 0) {
+      // Stop blinking
+    }
+    if (request.interval_ms > 0) {
+      // Change the blink interval
+    }
+    if (request.has_blink_count) {
+      // Blink request.blink_count times
+    }
+    return pw::OkStatus();
+  }
+};
+
+BlinkyService blinky_service;
+
+}  // namespace blinky
+
+namespace pw::system {
+
+void UserAppInit() {
+  pw::system::GetRpcServer().RegisterService(blinky::blinky_service);
+}
+
+}  // namespace pw::system
+```
+
+```bazel BUILD.bazel
+proto_library(
+    name = "blinky_proto",
+    srcs = ["blinky.proto"],
+    deps = [
+        "//pw_protobuf:common_proto",
+    ],
+)
+
+nanopb_proto_library(
+    name = "blinky_nanopb",
+    deps = [":blinky_proto"],
+)
+
+nanopb_rpc_proto_library(
+    name = "blinky_nanopb_rpc",
+    nanopb_proto_library_deps = [":blinky_nanopb"],
+    deps = [":blinky_proto"],
+)
+
+cc_library(
+    name = "blinky_service",
+    srcs = ["blinky_service.cc"],
+    deps = [
+        ":blinky_nanopb_rpc",
+        "//pw_system:rpc_server",
+    ],
+)
+```
+
+</CodeGroup>
+
+## Quickstart
+
+<Steps>
+  <Step title="Declare the service in a .proto file">
+    Write a proto3 service definition. Use `rpc MethodName(RequestMsg) returns (ResponseMsg)` for unary RPCs, and add `stream` before the message type for streaming variants.
+  </Step>
+  <Step title="Add proto_library and codegen targets to BUILD.bazel">
+    Declare a `proto_library`, then a `nanopb_proto_library` and `nanopb_rpc_proto_library` (or `pwpb_rpc_proto_library` for `pw_protobuf`) to generate headers.
+  </Step>
+  <Step title="Implement the service class">
+    Inherit from the generated base class and implement each RPC method. Register the instance with `pw::system::GetRpcServer().RegisterService(my_service)`.
+  </Step>
+  <Step title="Test with EchoService">
+    Register the built-in `pw::rpc::EchoService` to verify your RPC transport is working before writing your own service.
+  </Step>
+</Steps>
+
+## RPC method types
+
+`pw_rpc` supports all four gRPC call patterns. Method signatures differ by type.
+
+<Tabs>
+  <Tab title="Unary">
+
+A single request yields a single response. The synchronous Nanopb signature returns `pw::Status` directly.
+
+```cpp
+pw::Status DoFoo(const FooRequest& request, FooResponse& response);
+```
+
+  </Tab>
+  <Tab title="Server streaming">
+
+The server sends multiple responses for a single client request.
+
+```cpp
+void DoFoo(const FooRequest& request,
+           pw::rpc::NanopbServerWriter<FooResponse>& writer);
+```
+
+  </Tab>
+  <Tab title="Client streaming">
+
+The client sends a stream of requests; the server responds once.
+
+```cpp
+void DoFoo(pw::rpc::NanopbServerReader<FooRequest, FooResponse>&);
+```
+
+  </Tab>
+  <Tab title="Bidirectional streaming">
+
+Both sides send streams of messages simultaneously.
+
+```cpp
+void DoFoo(pw::rpc::NanopbServerReaderWriter<Request, Response>&);
+```
+
+  </Tab>
+</Tabs>
+
+## Code generation headers
+
+The generated header extension depends on the protobuf library in use.
+
+| Protobuf library | Build subtarget | Protobuf header | pw_rpc header |
+|---|---|---|---|
+| Raw only | `.raw_rpc` | (none) | `.raw_rpc.pb.h` |
+| Nanopb or raw | `.nanopb_rpc` | `.pb.h` | `.rpc.pb.h` |
+| pw_protobuf or raw | `.pwpb_rpc` | `.pwpb.h` | `.rpc.pwpb.h` |
+
+<Tip>
+  Most projects should default to Nanopb. Use `pw_protobuf` only when you need tighter integration with Pigweed's protobuf library.
+</Tip>
+
+## Supported client languages
+
+<CardGroup cols={2}>
+  <Card title="C++ (Nanopb)" icon="code">
+    Type-safe generated structs. Best default for new embedded projects.
+  </Card>
+  <Card title="C++ (pw_protobuf)" icon="code">
+    Pigweed-native protobuf encoding; integrates tightly with other Pigweed modules.
+  </Card>
+  <Card title="Python" icon="python">
+    `pw_rpc` Python client for host-side tooling, testing, and scripting.
+  </Card>
+  <Card title="TypeScript" icon="code">
+    TypeScript client available via `pigweedjs` for web-based tooling.
+  </Card>
+</CardGroup>
+
+## Unrequested responses
+
+`pw_rpc` supports opening a writer on the server side before the client has called the RPC. This is useful after a reboot when the server needs to send a response to an in-flight RPC.
+
+```cpp
+// Open a ServerWriter for a server streaming RPC.
+auto writer = RawServerWriter::Open<pw_rpc::raw::ServiceName::MethodName>(
+    server, channel_id, service_instance);
+
+// Send some responses, even though the client has not yet called this RPC.
+PW_CHECK_OK(writer.Write(encoded_response_1));
+PW_CHECK_OK(writer.Write(encoded_response_2));
+
+// Finish the RPC.
+PW_CHECK_OK(writer.Finish(pw::OkStatus()));
+```
+
+## Packet protocol overview
+
+`pw_rpc` sends packets over any byte-stream or packet-oriented transport. Each packet contains a channel ID, service ID, method ID, call ID, packet type, and payload. The packet format is defined in protobuf; `pw_hdlc` is the recommended framing layer for UART transports.
+
+<Note>
+  `pw_rpc` does not provide reliability itself. Use `pw_transfer` on top of `pw_rpc` when you need reliable bulk data transfer. See [pw_transfer](/modules/pw_transfer).
+</Note>

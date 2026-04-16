@@ -1,0 +1,214 @@
+---
+title: "Simulate embedded firmware on your host machine"
+description: "Run Pigweed firmware on your development host for fast iteration and testing without hardware, using the facade pattern and host-device-simulator target."
+---
+
+One of Pigweed's core design goals is letting you develop and test most firmware logic directly on your development host, without requiring physical hardware. By structuring code around hardware-agnostic module APIs — the facade pattern — you can swap between a real hardware backend and a host simulation backend at build time. This means unit tests run in milliseconds, sanitizers catch bugs before devices are ready, and your software team stays productive while waiting on hardware.
+
+## How host simulation works
+
+Pigweed modules expose hardware-agnostic C++ abstract interfaces. Each interface has multiple backends: one for real hardware and at least one for the host. When you build for the host target, Pigweed substitutes host-compatible backends automatically. The application code never changes.
+
+```
+Your firmware code
+       │
+       ▼
+pw_log facade  ──── host build ──▶  pw_log_basic (stdout)
+               ──── device build ─▶  pw_log_tokenized (UART)
+
+pw_sys_io facade ── host build ──▶  pw_sys_io_stdio
+                 ── device build ─▶  pw_sys_io_baremetal_stm32
+```
+
+This approach gives you:
+
+- Unit tests that run after every code change in milliseconds
+- The ability to use ASan, TSan, and UBSan — tools that do not work correctly in on-device embedded contexts
+- A working software stack before prototype hardware exists
+
+## The host-device-simulator target
+
+Pigweed's `host_device_simulator` target simulates an embedded device on your host. It spawns threads for facilities like RPC and logging, and exposes a local socket for communication instead of a hardware serial port. It is built on top of `pw_system`.
+
+<Steps>
+  <Step title="Build the simulator">
+    No extra setup is required for Bazel-based projects. Build and launch the demo console with a single command:
+
+    ```bash
+    bazel run //pw_system:simulator_system_example_console
+    ```
+  </Step>
+  <Step title="Interact via pw_console">
+    The console opens with a Python REPL pane at the bottom. Send RPC commands to the simulated device:
+
+    ```python
+    >>> device.rpcs.pw.rpc.EchoService.Echo(msg='Hello, world!')
+    (Status.OK, pw.rpc.EchoMessage(msg='Hello, world!'))
+    ```
+
+    Exit the console via the GUI menu, by running `exit` or `quit` in the Python REPL, or by pressing `Ctrl-D` twice.
+  </Step>
+</Steps>
+
+<Note>
+  The simulator runs perpetually until it crashes or is explicitly terminated. All communication is over the RPC server hosted on a local socket — not over standard I/O.
+</Note>
+
+## Write hardware-agnostic code
+
+The key to effective host simulation is writing your firmware logic against Pigweed's abstract module APIs rather than against hardware registers directly. When you need to use hardware-specific functionality, wrap it behind a Pigweed facade.
+
+### Example: hardware-agnostic GPIO
+
+Instead of writing directly to a register:
+
+```cpp
+// Hardware-specific: cannot run on host.
+GPIOA->ODR |= (1 << 5);
+```
+
+Use Pigweed's `pw_digital_io` facade:
+
+```cpp
+// Hardware-agnostic: runs on host and device.
+#include "pw_digital_io/digital_io.h"
+
+void BlinkLed(pw::digital_io::DigitalOut& led) {
+  led.SetState(pw::digital_io::State::kActive);
+}
+```
+
+The `led` parameter is injected at the call site. On a real device, pass a backend-specific implementation. On the host, pass a mock or stub. Your `BlinkLed` function compiles and tests identically in both environments.
+
+### Example: logging
+
+`pw_log` automatically routes to the correct backend based on the build target. No changes to calling code are needed:
+
+```cpp
+#define PW_LOG_MODULE_NAME "APP"
+#include "pw_log/log.h"
+
+void AppInit() {
+  // On device: tokenized binary logs over UART.
+  // On host: plain text to stdout via pw_log_basic.
+  PW_LOG_INFO("Application starting");
+}
+```
+
+## Run unit tests on the host
+
+Unit tests built with `pw_unit_test` run natively on the host. Because they use the same hardware-agnostic APIs as the device firmware, they exercise real logic without any hardware dependency.
+
+```bash
+# Run all tests in the project on the host.
+bazel test //...
+```
+
+Tests produce GoogleTest-style output:
+
+```
+[==========] Running all tests.
+[ RUN      ] Status.Default
+[       OK ] Status.Default
+[ RUN      ] Status.KnownString
+[       OK ] Status.KnownString
+[==========] Done running all tests.
+[  PASSED  ] 2 test(s).
+```
+
+See [unit testing](/guides/unit-testing) for a full guide on writing and running tests.
+
+## Run sanitizers on simulation builds
+
+Because the simulator runs on your host as a native process, you can instrument it with Clang sanitizers that are not available on embedded targets.
+
+<Tabs>
+  <Tab title="AddressSanitizer (ASan)">
+    Detects memory errors: out-of-bounds access, use-after-free, use-after-return.
+
+    ```bash
+    bazelisk test --@pigweed//pw_toolchain/host_clang:asan //...
+    ```
+  </Tab>
+  <Tab title="ThreadSanitizer (TSan)">
+    Detects data races between threads.
+
+    ```bash
+    bazelisk test --@pigweed//pw_toolchain/host_clang:tsan //...
+    ```
+  </Tab>
+  <Tab title="UndefinedBehaviorSanitizer (UBSan)">
+    Detects undefined behavior: integer overflow, misaligned pointers, invalid casts.
+
+    ```bash
+    bazelisk test --@pigweed//pw_toolchain/host_clang:ubsan //...
+    ```
+  </Tab>
+</Tabs>
+
+<Warning>
+  The different sanitizers cannot generally be enabled at the same time. In CI, run your tests three separate times: once with ASan, once with TSan, and once with UBSan.
+</Warning>
+
+## Use QEMU and Renode for device emulation
+
+For firmware that needs to exercise hardware-specific code paths, Pigweed's `pw_emu` module provides a declarative frontend for QEMU and Renode emulators. Define an emulation target in JSON and run device binaries on the host:
+
+```json
+{
+  "targets": {
+    "qemu-lm3s6965evb": {
+      "gdb": ["arm-none-eabi-gdb"],
+      "qemu": {
+        "executable": "qemu-system-arm",
+        "machine": "lm3s6965evb",
+        "channels": {
+          "chardevs": {
+            "serial0": { "id": "serial0" }
+          }
+        }
+      }
+    }
+  }
+}
+```
+
+Run a binary on the emulated target:
+
+```bash
+pw emu run --args=-no-reboot qemu-lm3s6965evb \
+    out/lm3s6965evb_qemu_gcc_size_optimized/obj/pw_snapshot/test/cpp_compile_test
+```
+
+Output from the emulated device appears in your terminal:
+
+```
+INF  [==========] Running all tests.
+INF  [ RUN      ] Status.CompileTest
+INF  [       OK ] Status.CompileTest
+INF  [==========] Done running all tests.
+INF  [  PASSED  ] 1 test(s).
+```
+
+<Tip>
+  Use `pw emu gdb` to attach a GDB session to a running emulator instance for step-through debugging of device code on your host.
+</Tip>
+
+## Available host targets
+
+Pigweed includes several ready-made targets for running firmware on the host:
+
+<CardGroup cols={2}>
+  <Card title="host" icon="desktop">
+    A minimal host target for running unit tests and host-side tools. No RPC server or threading — just a native binary.
+  </Card>
+  <Card title="host_device_simulator" icon="server">
+    A full simulated device with RPC, logging, and threading via `pw_system`. Communicates over a local socket. Interact with `pw_console`.
+  </Card>
+  <Card title="lm3s6965evb_qemu" icon="microchip">
+    Arm Cortex-M3 emulated via QEMU. Run device binaries without physical hardware. Useful for testing RTOS and peripheral code paths.
+  </Card>
+  <Card title="Your custom target" icon="wrench">
+    Build your own host-compatible target by providing host backends for the Pigweed facades your firmware uses.
+  </Card>
+</CardGroup>

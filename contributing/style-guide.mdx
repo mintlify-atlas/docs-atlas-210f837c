@@ -1,0 +1,326 @@
+---
+title: "Pigweed coding style guide"
+description: "Pigweed follows Google's style guides with embedded-specific additions: C++17, clang-format, Black for Python, naming conventions, and inclusive language rules."
+---
+
+Pigweed's style guide is closely based on the [Google C++ Style Guide](https://google.github.io/styleguide/cppguide.html) and the [Google developer documentation style guide](https://developers.google.com/style), extended with requirements specific to embedded development. The rules here apply to upstream Pigweed code. Projects that consume Pigweed are free to use features that Pigweed restricts, such as dynamic memory allocation.
+
+<Tip>
+Run `pw format --fix` at any time to automatically format all code. Adding `pw presubmit --install` as a git push hook catches formatting issues before they reach review.
+</Tip>
+
+## C++ style
+
+Pigweed C++ code is an extension of the Google C++ Style Guide with additional restrictions for embedded targets.
+
+### C++ standard
+
+All Pigweed C++ code must compile with `-std=c++17` in both Clang and GCC. C++20 or newer features may be used only when the code still compiles unmodified with C++17, or when the feature is restricted to specific libraries (for example, `//pw_async2:coro`). Use `pw_polyfill/language_feature_macros.h` for macros that provide newer C++ features when supported.
+
+Compiler extensions must not be used unless wrapped in a macro or properly guarded in the preprocessor. See `pw_processor/compiler.h` for macros that wrap compiler-specific features.
+
+### Automatic formatting
+
+Pigweed uses [clang-format](https://clang.llvm.org/docs/ClangFormat.html) to format all C++ source code. A `.clang-format` configuration is provided with the repository. All code must be formatted with `clang-format` before submission.
+
+If `clang-format` formats code in an undesirable way, disable it for the affected lines:
+
+```cpp
+// clang-format off
+constexpr int kMyMatrix[] = {
+    100,  23,   0,
+      0, 542,  38,
+      1,   2, 201,
+};
+// clang-format on
+```
+
+### Naming conventions
+
+All Pigweed C++ code must live in the `pw` namespace. Module namespaces are nested under `pw`, for example `pw::string::Format()`.
+
+<CodeGroup>
+
+```cpp C++ naming example
+namespace pw::my_module {
+namespace nested_namespace {
+
+// Constants: k-prefixed CamelCase
+constexpr int kGlobalConstant = 123;
+
+// Classes: CamelCase
+class MyClass {};
+
+// Functions: CamelCase
+void MyFunction();
+
+// Member accessors: snake_case()
+int size() const { return size_; }
+
+// Abstract base names are generic; concrete names are specific
+class Stream {};           // abstract base
+class SocketStream {};     // concrete implementation
+
+}  // namespace nested_namespace
+}  // namespace pw::my_module
+```
+
+```cpp C and extern "C" naming
+extern "C" {
+
+// Public C symbols: prefixed with module name
+extern const int pw_my_module_kGlobalConstant;
+void pw_my_module_Function(void);
+
+typedef struct {
+  int member_variable;
+} pw_my_module_Struct;
+
+// Private C symbols: prefixed with _pw_
+void _pw_my_module_PrivateFunction(void);
+
+}  // extern "C"
+
+// Public macros: PW_MY_MODULE_ prefix
+#define PW_MY_MODULE_PUBLIC_MACRO(arg) arg
+
+// Private macros: _PW_MY_MODULE_ prefix
+#define _PW_MY_MODULE_PRIVATE_MACRO(arg) arg
+```
+
+</CodeGroup>
+
+Key naming rules:
+
+- Template non-type arguments follow the `kCamelCase` convention (e.g. `template <int kFooBar>`).
+- Trivial member accessors always use `snake_case()`, not `CamelCase()`.
+- Abstract base classes are named generically; derived types are named specifically. Prefixes or postfixes like `IStream` or `StreamImpl` are not permitted.
+- Private code in header files must be in a namespace named `internal` or similar.
+
+### C++ Standard Library usage
+
+Much of the C++ Standard Library is not suitable for embedded targets due to RAM, flash, and performance constraints.
+
+<AccordionGroup>
+  <Accordion title="Always permitted headers">
+    - `<array>`, `<complex>`, `<initializer_list>`, `<iterator>`
+    - `<limits>`, `<optional>`, `<random>`, `<ratio>`
+    - `<string_view>`, `<tuple>`, `<type_traits>`, `<utility>`, `<variant>`
+    - All C standard library headers (`<c*>`)
+  </Accordion>
+  <Accordion title="Use with caution">
+    - `<algorithm>` — be wary of potential memory allocation
+    - `<atomic>` — not all MCUs natively support atomic operations
+    - `<bitset>` — string conversions are disallowed
+    - `<functional>` — do **not** use `std::function`; use `pw::Function` instead
+    - `<mutex>` — use `std::lock_guard`, but use `pw_sync` for mutexes
+    - `<numeric>` — watch for code-size impact from multiple template instantiations
+  </Accordion>
+  <Accordion title="Never use">
+    - Dynamic containers: `<list>`, `<map>`, `<set>`, `<vector>`, etc.
+    - Streams: `<iostream>`, `<ostream>`, `<fstream>`, `<sstream>` — use `pw_stream` instead
+    - `<span>` — use `pw_span` instead
+    - `<string>` — use `pw_string` instead
+    - `<thread>` — use `pw_thread` instead
+    - `<exception>`, `<stdexcept>` — no exceptions in Pigweed
+    - `<memory>`, `<scoped_allocator>` — no heap allocation
+    - `<regex>`, `<valarray>`
+  </Accordion>
+</AccordionGroup>
+
+### Memory allocation
+
+Core Pigweed code must not dynamically allocate memory using `malloc`, `new`, or any C++ Standard Library class that allocates on the heap. All memory must use automatic (stack) or static (global) storage duration.
+
+### Error handling
+
+Pigweed does not use C++ exceptions. Use `pw::Status` and `pw::Result` for recoverable errors, and the `PW_ASSERT` / `PW_CHECK` macro family to halt on fatal errors.
+
+```cpp
+// Recoverable error: return a status
+pw::Status DoOperation(pw::span<uint8_t> buffer) {
+  if (buffer.empty()) {
+    return pw::Status::InvalidArgument();
+  }
+  // ...
+  return pw::OkStatus();
+}
+
+// Fatal error: assert on programmer error
+PW_CHECK_NOTNULL(item->next);
+PW_CHECK_PTR_EQ(item, item->next->prev);
+```
+
+### Include guards
+
+Use `#pragma once` as the first non-comment line of every header. Do not use traditional macro include guards.
+
+```cpp
+// Copyright 2024 The Pigweed Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License"); ...
+#pragma once
+
+// Header content begins here...
+```
+
+### Control flow
+
+- All loops and conditional statements must use braces, each on their own line.
+- Prefer `while (true)` over `for (;;)` for infinite loops.
+- Prefer early exits with `return` and `continue` to reduce nesting. Do not add `else` after a block that ends with `return` or `continue`.
+
+```cpp
+// Preferred: early exit keeps the main body at the lowest indent level
+Status DoSomething(Parameter parameter) {
+  if (parameter.other() == MyEnum::kBrokenState) {
+    PW_LOG_ERROR("Device in strange state");
+    return Status::InvalidPrecondition();
+  }
+
+  if (parameter.power() != MyEnum::kLowPower) {
+    PW_LOG_ERROR("Not in low power mode");
+    return Status::InvalidPrecondition();
+  }
+
+  MainBody();
+  return OkStatus();
+}
+```
+
+## Python style
+
+Pigweed Python code follows [PEP 8](https://www.python.org/dev/peps/pep-0008/) and is formatted with [Black](https://black.readthedocs.io/). All Python files must pass `pw format`, which invokes Black with project-specific options.
+
+Upstream Pigweed code must support the Python versions listed in the [concepts overview](/concepts/overview). The only exception is `pw_env_setup`, which must also support Python 2 and 3.6 for bootstrapping purposes.
+
+### Import path extension for generated files
+
+Python packages that include generated files must extend their import path at the top of `__init__.py`:
+
+```python
+# This Python package contains generated Python modules that overlap with
+# this `__init__.py` file's import namespace, so this package's import path
+# must be extended for the generated modules to be discoverable.
+__path__ = __import__('pkgutil').extend_path(__path__, __name__)
+```
+
+## Build file style
+
+### GN
+
+Each module requires a `BUILD.gn` file. Assets within each field must be listed in alphabetical order.
+
+```python
+import("$dir_pw_unit_test/test.gni")
+
+config("public_include_path") {
+  include_dirs = [ "public" ]
+  visibility = [":*"]
+}
+
+pw_source_set("pw_sample_module") {
+  public = [ "public/pw_sample_module/sample_module.h" ]
+  sources = [
+    "public/pw_sample_module/internal/secret_header.h",
+    "sample_module.cc",
+    "used_by_sample_module.cc",
+  ]
+  public_configs = [ ":public_include_path" ]
+  public_deps = [ dir_pw_status ]
+  deps = [ dir_pw_varint ]
+}
+
+pw_test_group("tests") {
+  tests = [ ":sample_module_test" ]
+}
+
+pw_test("sample_module_test") {
+  sources = [ "sample_module_test.cc" ]
+  deps = [ ":sample_module" ]
+}
+```
+
+### Bazel
+
+Build files for Bazel must be named `BUILD.bazel` (not just `BUILD`) to avoid ambiguity with other build systems. Pigweed's Bazel files follow the [Bazel style guide](https://docs.bazel.build/versions/main/skylark/build-style.html).
+
+### Soong
+
+Build blueprints for the Soong build system must be named `Android.bp`. See `pw_build_android` for module and backend usage patterns.
+
+## OWNERS file style
+
+If you use Gerrit with the code-owners plugin, OWNERS files must follow this structure:
+
+1. Content is grouped by type: set-noparent lines, include lines, file lines, user grants, per-file lines.
+2. Each group is sorted alphabetically.
+3. Groups are separated by a blank line and placed in the order listed above.
+
+## Copyright headers
+
+Every source file must include a copyright and license header. Use the Apache 2.0 header.
+
+<CodeGroup>
+
+```cpp C / C++ / JavaScript (// comments)
+// Copyright 2024 The Pigweed Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License"); you may not
+// use this file except in compliance with the License. You may obtain a copy of
+// the License at
+//
+//     https://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS, WITHOUT
+// WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the
+// License for the specific language governing permissions and limitations under
+// the License.
+```
+
+```python Python / Shell / GN (# comments)
+# Copyright 2024 The Pigweed Authors
+#
+# Licensed under the Apache License, Version 2.0 (the "License"); you may not
+# use this file except in compliance with the License. You may obtain a copy of
+# the License at
+#
+#     https://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS, WITHOUT
+# WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the
+# License for the specific language governing permissions and limitations under
+# the License.
+```
+
+</CodeGroup>
+
+## TODO style
+
+TODOs must reference a bug URL and include a brief explanation:
+
+```python
+# TODO: https://pwbug.dev/123456789 - Some explanation of the problem,
+# which may span multiple lines if necessary.
+```
+
+<Note>
+Include `https://` in the URL to help editors identify the bug as a link. Older forms such as `# TODO: b/1234 - Explanation.` are still allowed but discouraged.
+</Note>
+
+## Documentation style
+
+Documentation follows the [Google developer documentation style guide](https://developers.google.com/style) as the base, with Pigweed-specific overrides:
+
+- Use sentence case for all headings and page titles.
+- Use second-person voice ("you").
+- Use active voice and direct language.
+- One idea per sentence; keep sentences short.
+- Bold for UI elements: click **Settings**.
+- Use code formatting for file names, commands, paths, and inline code references.
+
+## Inclusive language
+
+Pigweed requires inclusive language throughout all code, comments, and documentation. Avoid terminology that carries exclusionary connotations. The presubmit checks enforce this automatically.

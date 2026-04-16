@@ -1,0 +1,211 @@
+---
+title: "Configure logging for embedded projects"
+description: "Set up pw_log in your Pigweed project by choosing a backend, configuring it in Bazel, and writing log statements with the right log level macros."
+---
+
+Pigweed's `pw_log` module is a logging facade: it defines a standard set of macros for writing log statements, while the actual implementation is provided by a swappable backend. This separation lets you write logging code once and run it unchanged across simulated host builds, hardware prototypes, and production firmware — changing only the backend to match the target's constraints.
+
+## Write log statements
+
+Include `pw_log/log.h` and use the level macros directly. Set `PW_LOG_MODULE_NAME` before including any headers to tag all logs from that translation unit with a module name.
+
+```cpp
+#define PW_LOG_MODULE_NAME "BLE"
+
+#include "pw_log/log.h"
+
+int main() {
+  PW_LOG_INFO("Booting...");
+  PW_LOG_DEBUG("CPU temp: %.2f", cpu_temperature);
+  if (BootFailed()) {
+    PW_LOG_CRITICAL("Had trouble booting due to error %d", GetErrorCode());
+    ReportErrorsAndHalt();
+  }
+  PW_LOG_INFO("Successfully booted");
+}
+```
+
+### Log level macros
+
+| Macro | Level |
+|-------|-------|
+| `PW_LOG_DEBUG(fmt, ...)` | DEBUG |
+| `PW_LOG_INFO(fmt, ...)` | INFO |
+| `PW_LOG_WARN(fmt, ...)` | WARN |
+| `PW_LOG_ERROR(fmt, ...)` | ERROR |
+| `PW_LOG_CRITICAL(fmt, ...)` | CRITICAL |
+
+All macros accept `printf`-style format strings. Pigweed uses `printf`-style logging rather than C++ stream-style (`<<`) because stream-style defeats log tokenization — the string literal cannot be extracted as a single token.
+
+### Rate-limited logging
+
+Use `PW_LOG_EVERY_N` to emit only one out of every N calls, avoiding log floods:
+
+```cpp
+// Logs one out of every 10 calls.
+PW_LOG_EVERY_N(PW_LOG_LEVEL_INFO, 10, "Sensor reading: %d", value);
+```
+
+Use `PW_LOG_EVERY_N_DURATION` to suppress logs more frequent than a time interval:
+
+```cpp
+chrono::SystemClock::duration rate_limit_ =
+    chrono::SystemClock::for_at_least(std::chrono::milliseconds(500));
+
+PW_LOG_EVERY_N_DURATION(
+    PW_LOG_LEVEL_INFO,
+    rate_limit_,
+    "Transfer %u sending transfer parameters!", static_cast<unsigned>(session_id_));
+```
+
+## Configure the log level
+
+Filter logs at compile time by defining `PW_LOG_LEVEL` before including `pw_log/log.h`. Log statements below the configured level are compiled out of optimized builds.
+
+```cpp
+// Set the pw_log option macros here, before ALL of the #includes.
+#define PW_LOG_MODULE_NAME "Calibration"
+#define PW_LOG_LEVEL PW_LOG_LEVEL_WARN
+
+#include <array>
+#include "pw_log/log.h"
+
+void DoSomething() {
+  PW_LOG_DEBUG("This won't be logged at all");
+  PW_LOG_INFO("This is below WARN level, and will NOT be logged");
+  PW_LOG_WARN("This is at WARN level or above, and will be logged");
+}
+```
+
+<Note>
+  Only compile-time filtering is currently supported. Place `#define` statements for `PW_LOG_MODULE_NAME`, `PW_LOG_LEVEL`, and `PW_LOG_FLAGS` before all `#include` statements in source files — never in headers.
+</Note>
+
+## Choose a backend
+
+Select the backend that best matches your target's constraints.
+
+<CardGroup cols={3}>
+  <Card title="pw_log_basic" icon="terminal">
+    Sends plain-text logs over `pw_sys_io`. Good for development and targets with UART output. Simple to set up.
+  </Card>
+  <Card title="pw_log_tokenized" icon="binary">
+    Replaces log strings with compact 32-bit tokens. Dramatically reduces flash usage. Requires a host-side decoder. Best for flash-constrained production devices.
+  </Card>
+  <Card title="pw_log_null" icon="ban">
+    Discards all log calls at compile time. Zero code size overhead. Use when logging is not needed in a specific build configuration.
+  </Card>
+</CardGroup>
+
+## Set up pw_log_basic
+
+`pw_log_basic` outputs formatted log strings over `pw_sys_io`. It is the simplest backend to set up and is suitable for any target with a serial output.
+
+<Steps>
+  <Step title="Add the dependency in Bazel">
+    Set the `pw_log` backend to `pw_log_basic` in your platform configuration or `.bazelrc`:
+
+    ```python
+    # In your platform's BUILD.bazel or .bazelrc:
+    build --@pigweed//pw_log:backend=@pigweed//pw_log_basic
+    build --@pigweed//pw_log:backend_impl=@pigweed//pw_log_basic:impl
+    ```
+
+    Add `@pigweed//pw_log` to the `deps` of any target that calls log macros, and add `@pigweed//pw_log:backend_impl` to the `deps` of your top-level binary.
+  </Step>
+  <Step title="Use the macros">
+    No additional code is required. The `pw_log_basic` backend formats a string and writes it through `pw_sys_io`:
+
+    ```cpp
+    #define PW_LOG_MODULE_NAME "INIT"
+    #include "pw_log/log.h"
+
+    void SystemInit() {
+      PW_LOG_INFO("System initializing");
+      PW_LOG_DEBUG("Stack pointer: %p", &stack_top);
+    }
+    ```
+  </Step>
+  <Step title="Redirect output (optional)">
+    Call `pw::log_basic::SetOutput` to redirect log output to a custom function instead of `pw_sys_io`:
+
+    ```cpp
+    #include "pw_log_basic/log_basic.h"
+
+    void MyLogWriter(std::string_view message) {
+      uart_write(message.data(), message.size());
+    }
+
+    void Init() {
+      pw::log_basic::SetOutput(MyLogWriter);
+    }
+    ```
+  </Step>
+</Steps>
+
+<Warning>
+  `pw_log_basic` uses an internal buffer of 150 bytes by default. Log messages longer than 149 bytes are truncated. Increase `PW_LOG_BASIC_ENTRY_SIZE` at compile time if you need longer messages.
+</Warning>
+
+## Set up pw_log_tokenized
+
+`pw_log_tokenized` replaces log format strings with 32-bit tokens at compile time, sending only the token and its arguments over the wire. This can reduce per-log overhead from hundreds of bytes to a handful, making it the preferred backend for flash-constrained production devices.
+
+<Steps>
+  <Step title="Configure the backend in Bazel">
+    ```python
+    build --@pigweed//pw_log:backend=@pigweed//pw_log_tokenized
+    build --@pigweed//pw_log:backend_impl=@pigweed//pw_log_tokenized:impl
+    ```
+  </Step>
+  <Step title="Implement the log handler">
+    `pw_log_tokenized` routes logs to a function you implement. The default backend calls `pw_log_tokenized_HandleLog`, which receives packed metadata and the tokenized message bytes:
+
+    ```cpp
+    extern "C" void pw_log_tokenized_HandleLog(uint32_t metadata,
+                                               const uint8_t message[],
+                                               size_t size) {
+      pw::log_tokenized::Metadata info(metadata);
+
+      if (info.level() < current_log_level) {
+        return;
+      }
+
+      if (info.flags() & HIGH_PRIORITY_LOG != 0) {
+        EmitHighPriorityLog(info.module(), message, size);
+      } else {
+        EmitLowPriorityLog(info.module(), message, size);
+      }
+    }
+    ```
+
+    The `Metadata` object exposes `level()`, `module()`, `flags()`, and `line_number()` from the packed 32-bit metadata word.
+  </Step>
+  <Step title="Decode logs on the host">
+    Use the `pw_log_tokenized` Python package together with a token database (built from your ELF) to decode incoming binary log frames back into human-readable strings.
+  </Step>
+</Steps>
+
+<Tip>
+  Use `//pw_log_tokenized:light` instead of `//pw_log_tokenized` if you don't need runtime metadata (log level, module, line number). The light backend omits the metadata word entirely to save a few more bytes of code size per log call.
+</Tip>
+
+## Avoid circular dependencies in Bazel
+
+Because `pw_log` is used by low-level modules, it can cause circular build dependencies. Pigweed breaks these cycles by splitting the backend into two targets:
+
+- `@pigweed//pw_log:backend` — the header-only facade backend, depended on by library targets
+- `@pigweed//pw_log:backend_impl` — the full implementation, depended on only by top-level binaries
+
+Always add `@pigweed//pw_log:backend_impl` to the `deps` of your final executable or application target, not to intermediate libraries.
+
+```python
+cc_binary(
+    name = "firmware",
+    srcs = ["main.cc"],
+    deps = [
+        ":my_library",
+        "@pigweed//pw_log:backend_impl",  # only on the binary
+    ],
+)
+```

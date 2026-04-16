@@ -1,0 +1,149 @@
+---
+title: "pw_log: structured logging for embedded systems"
+description: "Facade-based logging with swappable backends. Provides PW_LOG_DEBUG/INFO/WARN/ERROR macros, compile-time level filtering, and optional tokenized binary output."
+---
+
+`pw_log` provides facilities for applications to log information about execution. The module is split into two components: the facade (this module), which is only a macro interface layer, and the backend, provided elsewhere, which implements the low-level logging. Backends can range from basic UART text output to fully tokenized binary logging.
+
+## Basic usage
+
+Set `PW_LOG_MODULE_NAME` before including `pw_log/log.h` to tag all log statements from a translation unit with a short name.
+
+```cpp
+#define PW_LOG_MODULE_NAME "BLE"
+
+#include "pw_log/log.h"
+
+int main() {
+  PW_LOG_INFO("Booting...");
+  PW_LOG_DEBUG("CPU temp: %.2f", cpu_temperature);
+  if (BootFailed()) {
+    PW_LOG_CRITICAL("Had trouble booting due to error %d", GetErrorCode());
+    ReportErrorsAndHalt();
+  }
+  PW_LOG_INFO("Successfully booted");
+}
+```
+
+## Logging macros
+
+The five standard level macros map to `PW_LOG()` with the appropriate level constant.
+
+| Macro | Level | When to use |
+|---|---|---|
+| `PW_LOG_DEBUG(fmt, ...)` | DEBUG | Verbose diagnostic output |
+| `PW_LOG_INFO(fmt, ...)` | INFO | Normal operational messages |
+| `PW_LOG_WARN(fmt, ...)` | WARN | Unexpected conditions that are recoverable |
+| `PW_LOG_ERROR(fmt, ...)` | ERROR | Errors that impair functionality |
+| `PW_LOG_CRITICAL(fmt, ...)` | CRITICAL | Non-fatal critical conditions |
+
+<Note>
+  `PW_LOG_CRITICAL` does **not** trigger a crash. Use `PW_CRASH` from `pw_assert/check.h` when you need to halt execution. See [pw_assert](/modules/pw_assert).
+</Note>
+
+The low-level `PW_LOG(level, verbosity, module, flags, fmt, ...)` macro exposes all fields for advanced use cases where you need custom flags:
+
+```cpp
+// Log an INFO message with default flags.
+PW_LOG(PW_LOG_LEVEL_INFO,
+       PW_LOG_LEVEL,
+       PW_LOG_MODULE_NAME,
+       PW_LOG_FLAGS,
+       "Temp is %d degrees",
+       temp);
+
+// Log an ERROR with a custom UNRELIABLE_DELIVERY flag.
+PW_LOG(PW_LOG_LEVEL_ERROR,
+       PW_LOG_LEVEL,
+       PW_LOG_MODULE_NAME,
+       UNRELIABLE_DELIVERY,
+       "It didn't work!");
+```
+
+## Rate-limiting macros
+
+Two helpers reduce log volume for chatty code paths:
+
+```cpp
+// Log one out of every N calls.
+PW_LOG_EVERY_N(PW_LOG_LEVEL_INFO, 10, "Heartbeat tick");
+
+// Log at most once per 500 ms.
+chrono::SystemClock::duration rate_limit_ =
+    chrono::SystemClock::for_at_least(std::chrono::milliseconds(500));
+
+PW_LOG_EVERY_N_DURATION(
+    PW_LOG_LEVEL_INFO,
+    rate_limit_,
+    "Transfer %u sending transfer parameters!",
+    static_cast<unsigned>(session_id_));
+```
+
+## Per-file configuration
+
+These macros must be defined **before** all `#include` statements in source files (not headers):
+
+```cpp
+// Set the pw_log option macros here, before ALL of the #includes.
+#define PW_LOG_MODULE_NAME "Calibration"
+#define PW_LOG_LEVEL PW_LOG_LEVEL_WARN
+
+#include <array>
+#include <random>
+
+#include "devices/hal9000.h"
+#include "pw_log/log.h"
+#include "pw_rpc/server.h"
+
+int MyFunction() { PW_LOG_INFO("hello???"); }
+// Note: PW_LOG_INFO is compiled out because PW_LOG_LEVEL is WARN.
+```
+
+| Macro | Default | Effect |
+|---|---|---|
+| `PW_LOG_MODULE_NAME` | `""` | Attaches a module name string to log messages |
+| `PW_LOG_LEVEL` | `PW_LOG_LEVEL_DEFAULT` | Compiles out log statements below this level |
+| `PW_LOG_FLAGS` | `PW_LOG_FLAGS_DEFAULT` | Backend-specific bit flags per log statement |
+
+## Available backends
+
+<CardGroup cols={2}>
+  <Card title="pw_log_basic" icon="terminal">
+    Plain-text output over `pw_sys_io`. Zero configuration; good for initial bringup and host targets.
+  </Card>
+  <Card title="pw_log_tokenized" icon="binary">
+    Integrates `pw_tokenizer` to replace log strings with 4-byte tokens. Dramatically reduces binary size and bandwidth. See [pw_tokenizer](/modules/pw_tokenizer).
+  </Card>
+  <Card title="pw_log_null" icon="x">
+    Silently discards all log calls. Useful for targets with no output capability or maximum size constraints.
+  </Card>
+  <Card title="pw_log_string" icon="text">
+    Routes logs through a configurable string-based handler function.
+  </Card>
+</CardGroup>
+
+## Selecting a backend in Bazel
+
+In Bazel, set the backend label flag for your platform configuration and add a dependency on `@pigweed//pw_log:backend_impl` to any binary that uses `pw_log`. Log backends may place their full implementation in an `impl` target to break cyclic dependencies.
+
+```bazel
+# In your platform's .bazelrc or build configuration:
+build --@pigweed//pw_log:backend=@pigweed//pw_log_tokenized
+build --@pigweed//pw_log:backend_impl=@pigweed//pw_log_tokenized:impl
+```
+
+## Logging attributes captured by backends
+
+Each backend decides which of these attributes to capture, trading off call-site code size against diagnostic richness:
+
+- **Level** — DEBUG, INFO, WARN, ERROR, CRITICAL
+- **Flags** — Bitset (e.g., `HAS_PII`, `RELIABLE_DELIVERY`, `BEST_EFFORT`)
+- **File** and **Line** — Source location
+- **Module** — User-defined string set by `PW_LOG_MODULE_NAME`
+- **Message** — Printf-style format string
+- **Arguments** — Format arguments
+- **Thread** — RTOS task name (useful for multithreaded systems)
+
+<Warning>
+  Avoid C++ stream-style logging (e.g., `LOG(INFO) << "value: " << x`). Stream-style logging splits the message across multiple string literals, making tokenization impossible. `pw_log` deliberately uses `printf`-style format strings.
+</Warning>
